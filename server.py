@@ -35,6 +35,7 @@ import win32process
 from PIL import Image, ImageDraw
 from mcp.server.fastmcp import FastMCP
 
+import pro_input
 import typing_engine
 
 try:
@@ -62,6 +63,34 @@ _overlay_proc: Optional[subprocess.Popen] = None
 _udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 _overlay_port: int = 0
 _bound_hwnd: int = 0
+_session_started_ts: float = 0.0
+_last_heartbeat_ts: float = 0.0
+MAX_CACHED_SHOTS = 30
+
+
+def _prune_shot_dir(max_keep: int = MAX_CACHED_SHOTS) -> int:
+    """Keep SHOT_DIR bounded during multi-hour sessions by deleting oldest auto-generated PNGs."""
+    removed = 0
+    try:
+        entries = []
+        for fn in os.listdir(SHOT_DIR):
+            if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_")):
+                full = os.path.join(SHOT_DIR, fn)
+                try:
+                    entries.append((os.path.getmtime(full), full))
+                except OSError:
+                    pass
+        if len(entries) > max_keep:
+            entries.sort(key=lambda x: x[0])
+            for _, full in entries[: len(entries) - max_keep]:
+                try:
+                    os.remove(full)
+                    removed += 1
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return removed
 _overlay_state = {
     "active": False,
     "status": "Gemini 正在后台协助操作",
@@ -231,12 +260,21 @@ def _is_aborted() -> Optional[dict]:
 
 
 def _ensure_overlay(status: str = "Gemini 正在后台协助操作"):
-    global _overlay_proc, _overlay_port
+    global _overlay_proc, _overlay_port, _bound_hwnd, _session_started_ts, _last_heartbeat_ts
+    now = time.time()
+    if _session_started_ts <= 0.0:
+        _session_started_ts = now
     _overlay_state["active"] = True
     _overlay_state["quit"] = False
     _overlay_state["status"] = status
-    if _bound_hwnd and win32gui.IsWindow(_bound_hwnd):
-        _overlay_state["target_hwnd"] = _bound_hwnd
+    if _bound_hwnd:
+        if win32gui.IsWindow(_bound_hwnd):
+            _overlay_state["target_hwnd"] = _bound_hwnd
+        else:
+            # Target app closed during a long session — clear stale HWND cleanly
+            _bound_hwnd = 0
+            _overlay_state["target_hwnd"] = 0
+            _overlay_state["target_rect"] = None
 
     if _overlay_proc is None or _overlay_proc.poll() is not None:
         _overlay_port = 0
@@ -246,6 +284,7 @@ def _ensure_overlay(status: str = "Gemini 正在后台协助操作"):
         except Exception:
             pass
         _write_state(force_file=True)
+        _last_heartbeat_ts = now
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         _overlay_proc = subprocess.Popen(
             [sys.executable, OVERLAY_SCRIPT, STATE_FILE, ABORT_FILE],
@@ -261,11 +300,16 @@ def _ensure_overlay(status: str = "Gemini 正在后台协助操作"):
             time.sleep(0.025)
         _write_state(force_file=True)
     else:
-        _write_state()
+        # Periodic file heartbeat every 30s during long-running tasks for extra resilience
+        if now - _last_heartbeat_ts >= 30.0:
+            _last_heartbeat_ts = now
+            _write_state(force_file=True)
+        else:
+            _write_state()
 
 
 def _stop_overlay():
-    global _overlay_proc, _overlay_port
+    global _overlay_proc, _overlay_port, _session_started_ts, _last_heartbeat_ts
     _overlay_state["active"] = False
     _overlay_state["ime"] = None
     _overlay_state["quit"] = True
@@ -280,6 +324,8 @@ def _stop_overlay():
                 pass
     _overlay_proc = None
     _overlay_port = 0
+    _session_started_ts = 0.0
+    _last_heartbeat_ts = 0.0
 
 
 def _glide_virtual_cursor(x: int, y: int, click_ripple: bool = False, duration: float = 0.0, dwell: float = 0.14):
@@ -362,8 +408,9 @@ def start_session(status: str = "Gemini 正在协助操控窗口") -> dict:
             os.remove(ABORT_FILE)
         except Exception:
             pass
+    pruned = _prune_shot_dir()
     _ensure_overlay(status)
-    return {"ok": True, "overlay": "started", "status": status}
+    return {"ok": True, "overlay": "started", "status": status, "pruned_old_shots": pruned}
 
 
 @mcp.tool()
@@ -378,6 +425,15 @@ def desktop_info() -> dict:
     """Get primary screen resolution, user mouse position, foreground window, and bound target window."""
     w, h = pyautogui.size()
     mx, my = pyautogui.position()
+    cached_shots = 0
+    try:
+        cached_shots = sum(
+            1 for fn in os.listdir(SHOT_DIR)
+            if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_"))
+        )
+    except Exception:
+        pass
+    uptime = round(time.time() - _session_started_ts, 1) if _session_started_ts > 0 else 0.0
     return {
         "screen_width": w,
         "screen_height": h,
@@ -386,6 +442,9 @@ def desktop_info() -> dict:
         "bound_hwnd": _bound_hwnd,
         "bound_title": win32gui.GetWindowText(_bound_hwnd) if (_bound_hwnd and win32gui.IsWindow(_bound_hwnd)) else "",
         "aborted": bool(_is_aborted()),
+        "session_uptime_sec": uptime,
+        "cached_shots": cached_shots,
+        "max_cached_shots": MAX_CACHED_SHOTS,
     }
 
 
@@ -501,6 +560,7 @@ def screenshot(
         img = img.resize((max_width, int(orig_h * max_width / orig_w)), Image.LANCZOS)
 
     img.save(save_path, optimize=True)
+    _prune_shot_dir()
     return {
         "ok": True,
         "path": os.path.abspath(save_path),
@@ -1184,6 +1244,315 @@ def wait_seconds(seconds: float = 1.0) -> dict:
     s = max(0.05, min(float(seconds), 10.0))
     time.sleep(s)
     return {"ok": True, "waited": s}
+
+
+def _check_foreground_guard(force: bool, action_desc: str) -> Optional[dict]:
+    """Prevent physical hardware inputs from leaking into another window when target window is behind."""
+    if not force and _bound_hwnd and win32gui.IsWindow(_bound_hwnd) and not _is_bound_foreground(_bound_hwnd):
+        return {
+            "ok": False,
+            "error": (
+                f"Bound target window is not in foreground; refusing to run {action_desc} into another app. "
+                "Focus the target window first or pass force=True."
+            ),
+            "foreground_window": _get_foreground_title(),
+        }
+    return None
+
+
+# ── Pro Expansion Tools (Single-Player/Sandbox Games · 3D Modeling · Lightroom/PS Color Grading) ──
+
+
+@mcp.tool()
+def hold_keys(keys: list[str], duration: float = 0.5, force: bool = False) -> dict:
+    """Hold one or more keys via Win32 hardware scan codes (DirectInput / 3D games / Blender / CAD).
+
+    Supports simultaneous keys like ['w', 'shift'] (sprint forward), ['w', 'd'] (diagonal),
+    ['num1'] / ['num7'] (Blender front/top view), arrow keys, etc.
+    All pressed keys are guaranteed to be released cleanly even on ESC abort.
+    """
+    ab = _is_aborted()
+    if ab:
+        return ab
+    guard = _check_foreground_guard(force, "hold_keys")
+    if guard:
+        return guard
+    if not keys:
+        return {"ok": False, "error": "keys list is empty"}
+    dur = max(0.03, min(float(duration), 12.0))
+    _ensure_overlay(f"硬件长按：{'+'.join(keys)}（{dur:.2f}s）")
+    return pro_input.hold_keys_scancode(keys, dur, _is_aborted)
+
+
+@mcp.tool()
+def mouse_move_relative(
+    dx: int,
+    dy: int,
+    duration: float = 0.25,
+    steps: int = 24,
+    hold_button: str = "",
+    modifiers: Optional[list[str]] = None,
+    force: bool = False,
+) -> dict:
+    """Send smooth S-curve relative mouse deltas via Win32 SendInput(MOUSEEVENTF_MOVE) for 3D cameras.
+
+    Works for FPS/3D game camera turning (locked cursor), Unity/Unreal/RPG RMB camera orbit
+    (hold_button='right'), and Maya/Substance viewport orbit (modifiers=['alt'], hold_button='left').
+    """
+    ab = _is_aborted()
+    if ab:
+        return ab
+    guard = _check_foreground_guard(force, "mouse_move_relative")
+    if guard:
+        return guard
+    tag = f"{'+'.join(modifiers)}+" if modifiers else ""
+    if hold_button:
+        tag += f"{hold_button}键+"
+    _ensure_overlay(f"3D 相对视角：{tag}({int(dx):+d}, {int(dy):+d})")
+    return pro_input.mouse_move_relative_smooth(
+        int(dx),
+        int(dy),
+        duration=duration,
+        steps=steps,
+        is_aborted_fn=_is_aborted,
+        hold_button=hold_button,
+        modifiers=modifiers,
+    )
+
+
+@mcp.tool()
+def viewport_drag(
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    button: str = "middle",
+    modifiers: Optional[list[str]] = None,
+    duration: float = 0.45,
+    label: str = "",
+    force: bool = False,
+) -> dict:
+    """Precision S-curve physical drag with optional hardware modifiers (Blender / CAD / Lightroom sliders).
+
+    - Blender Orbit: button='middle'
+    - Blender Pan:   button='middle', modifiers=['shift']
+    - Blender Zoom:  button='middle', modifiers=['ctrl']
+    - Lightroom / Photoshop / DaVinci slider fine drag: button='left', duration=0.45~0.7
+    Settles briefly before button release to eliminate slider overshoot, and always releases modifiers safely.
+    """
+    ab = _is_aborted()
+    if ab:
+        return ab
+    guard = _check_foreground_guard(force, "viewport_drag")
+    if guard:
+        return guard
+    mods = modifiers or []
+    desc = label.strip() or f"视口/滑块拖拽（{'+'.join(mods) + '+' if mods else ''}{button}）"
+    _ensure_overlay(desc)
+    _glide_virtual_cursor(int(x1), int(y1), click_ripple=False, duration=0.22, dwell=0.05)
+
+    def _on_progress(cx: int, cy: int):
+        _overlay_state["cursor_visible"] = True
+        _overlay_state["cursor"] = [int(cx), int(cy)]
+        _overlay_state["cursor_duration"] = 0.04
+        _write_state()
+
+    return pro_input.smooth_viewport_drag(
+        int(x1),
+        int(y1),
+        int(x2),
+        int(y2),
+        button=button,
+        modifiers=mods,
+        duration=duration,
+        is_aborted_fn=_is_aborted,
+        on_progress=_on_progress,
+    )
+
+
+@mcp.tool()
+def screenshot_region(
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    scale: float = 1.5,
+    grid: bool = False,
+    grid_step: int = 50,
+    save_path: str = "",
+) -> dict:
+    """Capture a zoomed high-detail crop of a screen region (Lightroom histogram/sliders, Blender panel, game HUD).
+
+    Grid labels display original screen coordinates so you can aim clicks and slider drags directly.
+    """
+    ab = _is_aborted()
+    if ab:
+        return ab
+    out_path = save_path.strip() if save_path else os.path.join(SHOT_DIR, f"region_{int(time.time() * 1000)}.png")
+    parent = os.path.dirname(out_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    res = pro_input.capture_region_zoom(
+        int(x),
+        int(y),
+        int(width),
+        int(height),
+        save_path=out_path,
+        scale=scale,
+        grid=grid,
+        grid_step=grid_step,
+    )
+    _prune_shot_dir()
+    return res
+
+
+@mcp.tool()
+def color_probe(x: int, y: int, width: int = 16, height: int = 16) -> dict:
+    """Measure exact RGB, HEX, HSL, perceptual luminance, warm/cool cast, tint, and highlight/shadow clipping %.
+
+    Ideal for quantitative color grading in Lightroom, Photoshop, Premiere, and DaVinci Resolve
+    (check skin tones, white balance neutral gray, shadow crush, and clipped whites before/after dragging sliders).
+    """
+    ab = _is_aborted()
+    if ab:
+        return ab
+    return pro_input.analyze_color_region(int(x), int(y), width=int(width), height=int(height))
+
+
+@mcp.tool()
+def action_sequence(steps: list[dict], force: bool = False) -> dict:
+    """Execute a short sequence (up to 25 steps) of chained actions in one low-latency call.
+
+    Ideal for game movement/camera combos, Blender transform macros (e.g. G -> X -> 2.5 -> Enter),
+    and Lightroom multi-slider adjustments. Checks ESC abort before every step and stops on first failure.
+
+    Each step dict uses 'action':
+      - 'hold_keys':           {'keys': ['w', 'shift'], 'duration': 0.8}
+      - 'mouse_move_relative': {'dx': 180, 'dy': 0, 'duration': 0.25, 'hold_button': '', 'modifiers': []}
+      - 'viewport_drag':       {'x1': 100, 'y1': 200, 'x2': 140, 'y2': 200, 'button': 'left', 'modifiers': [], 'duration': 0.4}
+      - 'click':               {'x': 500, 'y': 500, 'button': 'left', 'clicks': 1, 'physical': True}
+      - 'move':                {'x': 500, 'y': 500, 'duration': 0.2}
+      - 'scroll':              {'clicks': 3, 'x': 500, 'y': 500}
+      - 'hotkey':              {'keys': ['ctrl', 'z']}
+      - 'press_key':           {'key': 'enter', 'presses': 1}
+      - 'type_text':           {'text': '2.5', 'press_enter': True, 'human_like': False, 'physical': True}
+      - 'wait':                {'seconds': 0.25}
+    """
+    ab = _is_aborted()
+    if ab:
+        return ab
+    if not steps:
+        return {"ok": False, "error": "steps list is empty"}
+
+    capped = steps[:25]
+    results = []
+    for idx, step in enumerate(capped):
+        ab = _is_aborted()
+        if ab:
+            return {"ok": False, "aborted": True, "completed": idx, "results": results, "reason": ab.get("reason")}
+        act = str((step or {}).get("action", "")).strip().lower()
+        res: dict
+        try:
+            if act == "hold_keys":
+                res = hold_keys(
+                    keys=step.get("keys", []),
+                    duration=float(step.get("duration", 0.4)),
+                    force=bool(step.get("force", force)),
+                )
+            elif act in ("mouse_move_relative", "look"):
+                res = mouse_move_relative(
+                    dx=int(step.get("dx", 0)),
+                    dy=int(step.get("dy", 0)),
+                    duration=float(step.get("duration", 0.22)),
+                    steps=int(step.get("steps", 20)),
+                    hold_button=str(step.get("hold_button", "")),
+                    modifiers=step.get("modifiers"),
+                    force=bool(step.get("force", force)),
+                )
+            elif act in ("viewport_drag", "drag"):
+                res = viewport_drag(
+                    x1=int(step["x1"]),
+                    y1=int(step["y1"]),
+                    x2=int(step["x2"]),
+                    y2=int(step["y2"]),
+                    button=str(step.get("button", "left")),
+                    modifiers=step.get("modifiers"),
+                    duration=float(step.get("duration", 0.4)),
+                    label=str(step.get("label", "")),
+                    force=bool(step.get("force", force)),
+                )
+            elif act == "click":
+                use_phys = bool(step.get("physical", True))
+                if use_phys:
+                    guard = _check_foreground_guard(bool(step.get("force", force)), "action_sequence.click")
+                    if guard:
+                        res = guard
+                        results.append({"step": idx, "action": act, "result": res})
+                        return {
+                            "ok": False,
+                            "failed_step": idx,
+                            "aborted": False,
+                            "completed": idx,
+                            "total": len(capped),
+                            "results": results,
+                        }
+                res = mouse_click(
+                    x=int(step["x"]),
+                    y=int(step["y"]),
+                    button=str(step.get("button", "left")),
+                    clicks=int(step.get("clicks", 1)),
+                    physical=use_phys,
+                )
+            elif act == "move":
+                res = mouse_move(
+                    x=int(step["x"]),
+                    y=int(step["y"]),
+                    duration=float(step.get("duration", 0.2)),
+                )
+            elif act == "scroll":
+                res = mouse_scroll(
+                    clicks=int(step.get("clicks", 0)),
+                    x=step.get("x"),
+                    y=step.get("y"),
+                )
+            elif act == "hotkey":
+                res = hotkey(
+                    keys=step.get("keys", []),
+                    force=bool(step.get("force", force)),
+                )
+            elif act in ("press_key", "key"):
+                res = press_key(
+                    key=str(step.get("key", "")),
+                    presses=int(step.get("presses", 1)),
+                    force=bool(step.get("force", force)),
+                )
+            elif act in ("type_text", "type"):
+                res = type_text(
+                    text=str(step.get("text", "")),
+                    press_enter=bool(step.get("press_enter", False)),
+                    physical=bool(step.get("physical", True)),
+                    human_like=bool(step.get("human_like", False)),
+                    task_type=str(step.get("task_type", "fast")),
+                )
+            elif act == "wait":
+                res = wait_seconds(float(step.get("seconds", 0.2)))
+            else:
+                res = {"ok": False, "error": f"Unsupported action '{act}' at step {idx}"}
+        except Exception as e:
+            res = {"ok": False, "error": f"Step {idx} ({act}) raised {type(e).__name__}: {e}"}
+
+        results.append({"step": idx, "action": act, "result": res})
+        if not res.get("ok"):
+            return {
+                "ok": False,
+                "failed_step": idx,
+                "aborted": bool(res.get("aborted")),
+                "completed": idx,
+                "total": len(capped),
+                "results": results,
+            }
+
+    return {"ok": True, "completed": len(capped), "total": len(capped), "results": results}
 
 
 if __name__ == "__main__":
