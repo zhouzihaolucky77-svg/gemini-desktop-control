@@ -1,11 +1,11 @@
 ---
 name: desktop-control
 description: >
-  通过配套的 Windows 桌面操控 MCP 服务（desktop-control v3）实现无打扰、高审美的 Gemini 液态极光桌面自动化：
-  采用 Win32 Per-Pixel Alpha 渲染 Gemini 蓝紫粉青柔光呼吸边框（实时追踪目标窗口，绝不粗暴强置顶）与 4x 抗锯齿星辉虚拟光标，
-  优先通过 UI Automation Pattern 与 Win32 PostMessage 后台默默操控，绝不抢占用户的真实鼠标与前台焦点，同时支持 ESC 一键急停与边看屏自主排错闭环。
-  当用户要求操控本机 Windows 桌面软件（如记事本、微信、WPS、Excel、剪映、系统设置等）时使用。
-  不要用于：普通网页浏览与 Web 应用操作（优先使用内置 browser 子代理）、纯文件/命令行可完成的任务（优先用 run_command）。
+  通过配套的 Windows 桌面操控 MCP 服务（desktop-control v3.5 Pro）实现无打扰、高审美的 Gemini 液态极光桌面自动化：
+  采用 Win32 Per-Pixel Alpha 渲染 140FPS Gemini 蓝紫粉青柔光呼吸边框（实时追踪目标窗口，绝不粗暴强置顶）与星辉虚拟光标，
+  办公软件优先走 UIA / PostMessage 后台无打扰通道；同时内置纯 Win32 SendInput 硬件扫描码、3D 相对视角、修饰键视口/滑块精调与像素直方图色彩探针，
+  支持操控常规桌面软件（记事本、微信、WPS、Excel、剪映、系统设置）、单机/沙盒游戏人物、3D 建模软件（Blender/CAD/Fusion 360/Unity）及摄影调色（Lightroom/Photoshop/DaVinci）。
+  不要用于：普通网页浏览与 Web 应用操作（优先使用内置 browser 子代理）、纯文件/命令行可完成的任务（优先用 run_command）、带内核级反作弊的联机竞技网游。
 ---
 
 # Windows 桌面无打扰操控指南（Gemini 液态极光 v3）
@@ -43,10 +43,40 @@ description: >
 | **WPS / Word / Excel** | 按钮用 `ui_invoke`，正文 `physical=True` | Ribbon 菜单按钮支持 UIA，文档正文与单元格输入需前台聚焦后 `physical=True` |
 | **VS Code / Chrome / Edge / Electron** | `screenshot(grid=True)` + `physical=True` | UIA 树深（已加 2.8s 防卡死保护），网页操作仍优先用内置 `browser` 子代理 |
 | **剪映 / Qt / 自绘创意软件** | `screenshot(grid=True)` + `physical=True` | 纯自绘界面结合网格坐标截图精准点击与输入 |
+| **单机 / 沙盒游戏（如 Minecraft 单人、Roblox）** | `hold_keys` + `mouse_move_relative` + `action_sequence` | DirectInput 硬件扫描码长按与相对视角转向，需游戏窗口在前台 |
+| **3D 建模（Blender / CAD / Fusion 360 / Unity）** | `viewport_drag` + `hold_keys(num1/3/7)` + `action_sequence` | 中键 Orbit / Shift+中键 Pan / Ctrl+中键 Zoom，变换优先走快捷键+精准数值输入 |
+| **摄影调色（Lightroom / PS / DaVinci）** | `screenshot_region` + `color_probe` + `viewport_drag` | 先放大滑块区并用吸管量化色偏/曝光，再精细慢拉滑块或双击数值框精确输入 |
 
-> 当目标软件拒绝后台输入且不在前台时，`type_text` / `hotkey` / `press_key` 会自动拦截并返回提示，**绝不会误粘贴或误触发快捷键到用户当前正在用的其他窗口**。
+> 当目标软件拒绝后台输入且不在前台时，`type_text` / `hotkey` / `press_key` / `hold_keys` / `mouse_move_relative` / `viewport_drag` 会自动拦截并返回提示，**绝不会误粘贴或把按键发到用户当前正在用的其他窗口**。
 
-## 安全红线
+## 专业多场景扩展实战指南（v3.5 Pro）
 
+### 1. 单机 / 沙盒游戏操控（走位、视角与组合动作）
+- **人物移动与奔跑**：调用 `hold_keys(keys=["w", "shift"], duration=1.2)` 发送 Win32 硬件扫描码（DirectInput / RawInput 均可识别）；松手或触发 `ESC` 急停时会在 `finally` 中逆序释放全部按键，绝不卡键。
+- **3D 视角转向**：锁鼠标的第一人称/第三人称视角调用 `mouse_move_relative(dx=240, dy=-30, duration=0.28)`；需要按住右键拖镜头（如部分 RPG / Unity / Unreal 场景漫游）时加 `hold_button="right"`。
+- **低延迟连招 / 组合路径**：用 `action_sequence(steps=[...])` 一次性下发最多 25 步串联动作（如「助跑 → 转向 → 跳跃 → 交互」），减少往返延迟且每步前实时检查 `ESC` 急停。
+- **读取 HUD / 背包 / 小地图**：用 `screenshot_region(x, y, w, h, scale=1.8)` 局部高清放大，避免全屏压缩看不清小字。
+
+### 2. 3D 建模软件（Blender / CAD / Fusion 360 / Maya）
+- **视口操控**：
+  - 旋转 Orbit：`viewport_drag(x1, y1, x2, y2, button="middle", duration=0.45)`
+  - 平移 Pan：`viewport_drag(x1, y1, x2, y2, button="middle", modifiers=["shift"])`
+  - 缩放 Zoom：`viewport_drag(x1, y1, x2, y2, button="middle", modifiers=["ctrl"])` 或 `mouse_scroll`
+  - Maya / Substance 视口：`mouse_move_relative(dx, dy, hold_button="left", modifiers=["alt"])`
+  - 预设三视图：`hold_keys(["num1"], 0.08)`（前）、`num3`（右）、`num7`（顶）、`num0`（摄像机）。
+- **精准建模铁律**：做移动 / 旋转 / 缩放时，**优先用 `action_sequence` 走快捷键 + 轴锁定 + 精准数值输入**（例如 Blender：`press_key("g")` → `press_key("x")` → `type_text("2.5", press_enter=True, human_like=False, physical=True)`），比肉眼硬拖准得多；必要时还可结合 Blender Python API 脚本批处理复杂拓扑。
+
+### 3. Lightroom / Photoshop / DaVinci 量化调色闭环
+调色最忌讳仅凭压缩截图肉眼瞎猜，必须采用 **「局部放大定位 → 吸管量化采样 → 精准微调 → 复测收敛」** 闭环：
+1. **局部放大面板**：先用 `screenshot_region(x, y, width, height, scale=1.6, grid=True)` 放大右侧直方图与基本调色滑块区（网格标注的是原始屏幕坐标，可直接瞄准滑块或数值输入框）。
+2. **量化测色（`color_probe`）**：对照片主体（人脸肤色、天空高光、暗部阴影、白平衡灰点）调用 `color_probe(x, y, width=64, height=64)`，获取精确的 `RGB / HEX / HSL`、`luma_avg`（亮度）、`contrast_std`（反差）、`warm_cool_bias`（R-B 暖冷偏）、`green_magenta_tint`（绿/洋红偏）以及 `crushed_black / clipped_white`（死黑/高光溢白百分比）。
+3. **零过冲微调**：
+   - 拖动滑块：用 `viewport_drag(x1, y1, x2, y2, button="left", duration=0.55)`（Minimum-Jerk S 曲线 + 释放前 45ms 稳态停顿，杜绝松手回弹）；
+   - 精确数值：直接双击滑块旁的数值框，用 `type_text("+0.35", press_enter=True, human_like=False, physical=True)` 精准写入。
+4. **复测对比**：每调 2～3 个滑块后再次调用 `color_probe` + `screenshot_region` 检查高光是否溢白、肤色是否偏绿/偏黄，直到达成目标风格。
+
+## 安全与反作弊红线
+
+- **严禁用于带内核级反作弊的联机竞技网游**：本工具仅使用标准用户态 Win32 `SendInput`，**仅限单机游戏、创意沙盒（如 Minecraft 单人、Roblox Studio）、游戏引擎编辑器与专业创作软件**；绝不可用于、也不应尝试绕过任何内核级反作弊系统（如 Riot Vanguard、腾讯 ACE、Easy Anti-Cheat、BattlEye、Ricochet 等）或用于联机外挂/脚本刷分。
 - 遇到 **密码输入、支付/转账确认、验证码 / 人机校验（CAPTCHA）、UAC 管理员提权弹窗** 时，立刻 `end_session()` 并请用户亲自操作。
-- 不可逆高危操作（删除重要文件、卸载软件、对外群发重要消息）前先征得用户确认。
+- 不可逆高危操作（删除重要文件、卸载软件、覆盖原片/工程未备份、对外群发重要消息）前先征得用户确认。
