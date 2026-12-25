@@ -21,6 +21,49 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 user32 = ctypes.windll.user32
+winmm = getattr(ctypes.windll, "winmm", None)
+
+
+class _HighResTimer:
+    """Enable Windows 1ms timer resolution (eliminates default 15.6ms sleep quantization jitter)."""
+
+    def __enter__(self):
+        if winmm is not None:
+            try:
+                winmm.timeBeginPeriod(1)
+            except Exception:
+                pass
+        return self
+
+    def __exit__(self, *_exc):
+        if winmm is not None:
+            try:
+                winmm.timeEndPeriod(1)
+            except Exception:
+                pass
+
+
+def _wait_until(target_t: float):
+    """Deadline-locked hybrid sleep + sub-ms spin-wait (<0.05ms timing jitter at 120-140Hz)."""
+    rem = target_t - time.perf_counter()
+    if rem > 0.0022:
+        time.sleep(rem - 0.0016)
+    while time.perf_counter() < target_t:
+        pass
+
+
+def _detect_input_hz(max_hz: int = 140) -> int:
+    """Use 120-140Hz high-frequency motion pacing matched to display refresh."""
+    try:
+        import win32api
+        import win32con
+        dev = win32api.EnumDisplaySettings(None, win32con.ENUM_CURRENT_SETTINGS)
+        hz = int(getattr(dev, "DisplayFrequency", 60) or 60)
+        if hz >= 100:
+            return min(max_hz, hz)
+    except Exception:
+        pass
+    return 120
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -213,13 +256,15 @@ def mouse_move_relative_smooth(
     hold_button: str = "",
     modifiers: Optional[list[str]] = None,
 ) -> dict:
-    """Send smooth S-curve relative mouse deltas via SendInput(MOUSEEVENTF_MOVE) for 3D camera rotation.
+    """Send 120-140Hz deadline-locked S-curve relative mouse deltas via SendInput(MOUSEEVENTF_MOVE).
 
     Optionally holds a mouse button (e.g. 'right' for Unity/Unreal/RPG orbit, 'middle' for Blender)
     and/or modifier keys (e.g. ['alt'] for Maya/Substance viewport) and ALWAYS releases them safely.
     """
     dur = max(0.04, min(float(duration), 4.0))
-    n_steps = max(4, min(int(steps or 24), 240))
+    hz = _detect_input_hz(140)
+    auto_steps = max(12, min(480, int(round(dur * hz))))
+    n_steps = max(6, min(int(steps), 480)) if (steps and int(steps) > 0) else auto_steps
     step_dt = dur / n_steps
     btn = (hold_button or "").strip().lower()
     mods = [m.strip().lower() for m in (modifiers or []) if m and m.strip().lower() in SCAN_CODES]
@@ -230,48 +275,50 @@ def mouse_move_relative_smooth(
     sent_x = 0
     sent_y = 0
 
-    try:
-        for m in mods:
-            key_scancode(m, down=True)
-            held_mods.append(m)
-            time.sleep(0.01)
-        if btn in ("left", "right", "middle"):
-            mouse_button_event(btn, down=True)
-            btn_down = True
-            time.sleep(0.02)
-
-        for i in range(1, n_steps + 1):
-            if is_aborted_fn():
-                aborted = True
-                break
-            s = _minimum_jerk(i / n_steps)
-            target_x = int(round(dx * s))
-            target_y = int(round(dy * s))
-            ddx = target_x - sent_x
-            ddy = target_y - sent_y
-            if ddx != 0 or ddy != 0:
-                inp = INPUT(type=INPUT_MOUSE)
-                inp.mi = MOUSEINPUT(dx=ddx, dy=ddy, mouseData=0, dwFlags=MOUSEEVENTF_MOVE, time=0, dwExtraInfo=0)
-                _send_input_struct(inp)
-                sent_x += ddx
-                sent_y += ddy
-            time.sleep(step_dt)
-
-        if not aborted and (btn_down or held_mods):
-            time.sleep(0.03)
-    finally:
-        if btn_down:
-            try:
-                mouse_button_event(btn, down=False)
-                time.sleep(0.012)
-            except Exception:
-                pass
-        for m in reversed(held_mods):
-            try:
-                key_scancode(m, down=False)
+    with _HighResTimer():
+        try:
+            for m in mods:
+                key_scancode(m, down=True)
+                held_mods.append(m)
                 time.sleep(0.008)
-            except Exception:
-                pass
+            if btn in ("left", "right", "middle"):
+                mouse_button_event(btn, down=True)
+                btn_down = True
+                time.sleep(0.016)
+
+            t0 = time.perf_counter()
+            for i in range(1, n_steps + 1):
+                if is_aborted_fn():
+                    aborted = True
+                    break
+                s = _minimum_jerk(i / n_steps)
+                target_x = int(round(dx * s))
+                target_y = int(round(dy * s))
+                ddx = target_x - sent_x
+                ddy = target_y - sent_y
+                if ddx != 0 or ddy != 0:
+                    inp = INPUT(type=INPUT_MOUSE)
+                    inp.mi = MOUSEINPUT(dx=ddx, dy=ddy, mouseData=0, dwFlags=MOUSEEVENTF_MOVE, time=0, dwExtraInfo=0)
+                    _send_input_struct(inp)
+                    sent_x += ddx
+                    sent_y += ddy
+                _wait_until(t0 + i * step_dt)
+
+            if not aborted and (btn_down or held_mods):
+                time.sleep(0.025)
+        finally:
+            if btn_down:
+                try:
+                    mouse_button_event(btn, down=False)
+                    time.sleep(0.010)
+                except Exception:
+                    pass
+            for m in reversed(held_mods):
+                try:
+                    key_scancode(m, down=False)
+                    time.sleep(0.006)
+                except Exception:
+                    pass
 
     if aborted:
         return {"ok": False, "aborted": True, "reason": "User pressed ESC", "sent_dx": sent_x, "sent_dy": sent_y}
@@ -281,6 +328,7 @@ def mouse_move_relative_smooth(
         "dy": sent_y,
         "duration": dur,
         "steps": n_steps,
+        "effective_hz": round(n_steps / dur, 1),
         "hold_button": btn,
         "modifiers": held_mods,
     }
@@ -297,60 +345,65 @@ def smooth_viewport_drag(
     is_aborted_fn: Callable[[], Optional[dict]],
     on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> dict:
-    """Precision S-curve physical drag with optional held modifiers (Blender Orbit/Pan/Zoom & Lightroom Sliders)."""
+    """120-140Hz precision deadline-locked S-curve drag with hardware modifiers (Blender / CAD / Lightroom)."""
     dur = max(0.08, min(float(duration), 5.0))
     mods = [m.strip().lower() for m in (modifiers or []) if m and m.strip().lower() in SCAN_CODES]
-    n_steps = max(12, min(140, int(dur * 60)))
+    hz = _detect_input_hz(140)
+    n_steps = max(16, min(560, int(round(dur * hz))))
     step_dt = dur / n_steps
 
     held_mods: list[str] = []
     btn_down = False
     aborted = False
 
-    try:
-        # Place real OS cursor accurately on start point
-        user32.SetCursorPos(int(x1), int(y1))
-        if on_progress:
-            on_progress(int(x1), int(y1))
-        time.sleep(0.03)
+    with _HighResTimer():
+        try:
+            user32.SetCursorPos(int(x1), int(y1))
+            if on_progress:
+                on_progress(int(x1), int(y1))
+            time.sleep(0.024)
 
-        for m in mods:
-            key_scancode(m, down=True)
-            held_mods.append(m)
-            time.sleep(0.012)
+            for m in mods:
+                key_scancode(m, down=True)
+                held_mods.append(m)
+                time.sleep(0.010)
 
-        mouse_button_event(button, down=True)
-        btn_down = True
-        time.sleep(0.03)
+            mouse_button_event(button, down=True)
+            btn_down = True
+            time.sleep(0.024)
 
-        for i in range(1, n_steps + 1):
-            if is_aborted_fn():
-                aborted = True
-                break
-            s = _minimum_jerk(i / n_steps)
-            cx = int(round(x1 + (x2 - x1) * s))
-            cy = int(round(y1 + (y2 - y1) * s))
-            user32.SetCursorPos(cx, cy)
-            if on_progress and (i % 2 == 0 or i == n_steps):
-                on_progress(cx, cy)
-            time.sleep(step_dt)
+            t0 = time.perf_counter()
+            last_x, last_y = int(x1), int(y1)
+            for i in range(1, n_steps + 1):
+                if is_aborted_fn():
+                    aborted = True
+                    break
+                s = _minimum_jerk(i / n_steps)
+                cx = int(round(x1 + (x2 - x1) * s))
+                cy = int(round(y1 + (y2 - y1) * s))
+                if cx != last_x or cy != last_y or i == n_steps:
+                    user32.SetCursorPos(cx, cy)
+                    if on_progress:
+                        on_progress(cx, cy)
+                    last_x, last_y = cx, cy
+                _wait_until(t0 + i * step_dt)
 
-        # Tiny settle before releasing button so Lightroom/Blender registers exact final value without overshoot
-        if not aborted:
-            time.sleep(0.045)
-    finally:
-        if btn_down:
-            try:
-                mouse_button_event(button, down=False)
-                time.sleep(0.015)
-            except Exception:
-                pass
-        for m in reversed(held_mods):
-            try:
-                key_scancode(m, down=False)
-                time.sleep(0.008)
-            except Exception:
-                pass
+            # Brief settle before releasing button so Lightroom/Blender registers exact final value without overshoot
+            if not aborted:
+                time.sleep(0.040)
+        finally:
+            if btn_down:
+                try:
+                    mouse_button_event(button, down=False)
+                    time.sleep(0.012)
+                except Exception:
+                    pass
+            for m in reversed(held_mods):
+                try:
+                    key_scancode(m, down=False)
+                    time.sleep(0.006)
+                except Exception:
+                    pass
 
     if aborted:
         return {"ok": False, "aborted": True, "reason": "User pressed ESC"}
@@ -361,6 +414,7 @@ def smooth_viewport_drag(
         "button": button,
         "modifiers": held_mods,
         "duration": dur,
+        "effective_hz": round(n_steps / dur, 1),
     }
 
 
