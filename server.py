@@ -345,15 +345,17 @@ def _glide_virtual_cursor(x: int, y: int, click_ripple: bool = False, duration: 
         eff_dur = max(0.24, min(float(duration), 1.4))
 
     _overlay_state["cursor_visible"] = True
+    _overlay_state["cursor_mode"] = "glide"
     _overlay_state["cursor"] = [int(x), int(y)]
     _overlay_state["cursor_duration"] = round(eff_dur, 3)
     _write_state()
-    time.sleep(eff_dur + max(0.0, float(dwell)))
+    if _sleep_abortable(eff_dur + max(0.0, float(dwell))):
+        return
     if click_ripple:
         _overlay_state["click_pos"] = [int(x), int(y)]
         _overlay_state["click_ts"] = time.time()
         _write_state()
-        time.sleep(0.18)
+        _sleep_abortable(0.16)
 
 
 def _get_foreground_title() -> str:
@@ -790,17 +792,34 @@ def mouse_move(x: int, y: int, duration: float = 0.0) -> dict:
 
 
 @mcp.tool()
-def mouse_drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.35, button: str = "left") -> dict:
-    """Physical drag from (x1, y1) to (x2, y2) with Gemini virtual cursor animation."""
+def mouse_drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.40, button: str = "left", force: bool = False) -> dict:
+    """120-140Hz S-curve physical drag from (x1, y1) to (x2, y2) with zero-lag Gemini virtual cursor tracking."""
     ab = _is_aborted()
     if ab:
         return ab
+    guard = _check_foreground_guard(force, "mouse_drag")
+    if guard:
+        return guard
     _ensure_overlay(f"拖拽 ({x1},{y1}) → ({x2},{y2})")
-    _glide_virtual_cursor(x1, y1, duration=0.2)
-    pyautogui.moveTo(x1, y1, duration=0.05)
-    pyautogui.dragTo(x2, y2, duration=max(0.1, min(duration, 3.0)), button=button)
-    _glide_virtual_cursor(x2, y2, duration=0.1)
-    return {"ok": True, "from": [x1, y1], "to": [x2, y2]}
+    _glide_virtual_cursor(int(x1), int(y1), duration=0.22, dwell=0.04)
+
+    def _on_progress(cx: int, cy: int):
+        _overlay_state["cursor_visible"] = True
+        _overlay_state["cursor_mode"] = "track"
+        _overlay_state["cursor"] = [int(cx), int(cy)]
+        _write_state()
+
+    try:
+        return pro_input.smooth_viewport_drag(
+            int(x1), int(y1), int(x2), int(y2),
+            button=button,
+            modifiers=[],
+            duration=max(0.08, min(float(duration), 5.0)),
+            is_aborted_fn=_is_aborted,
+            on_progress=_on_progress,
+        )
+    finally:
+        _overlay_state["cursor_mode"] = "glide"
 
 
 @mcp.tool()
@@ -1289,7 +1308,7 @@ def mouse_move_relative(
     dx: int,
     dy: int,
     duration: float = 0.25,
-    steps: int = 24,
+    steps: int = 0,
     hold_button: str = "",
     modifiers: Optional[list[str]] = None,
     force: bool = False,
@@ -1353,21 +1372,24 @@ def viewport_drag(
 
     def _on_progress(cx: int, cy: int):
         _overlay_state["cursor_visible"] = True
+        _overlay_state["cursor_mode"] = "track"
         _overlay_state["cursor"] = [int(cx), int(cy)]
-        _overlay_state["cursor_duration"] = 0.04
         _write_state()
 
-    return pro_input.smooth_viewport_drag(
-        int(x1),
-        int(y1),
-        int(x2),
-        int(y2),
-        button=button,
-        modifiers=mods,
-        duration=duration,
-        is_aborted_fn=_is_aborted,
-        on_progress=_on_progress,
-    )
+    try:
+        return pro_input.smooth_viewport_drag(
+            int(x1),
+            int(y1),
+            int(x2),
+            int(y2),
+            button=button,
+            modifiers=mods,
+            duration=duration,
+            is_aborted_fn=_is_aborted,
+            on_progress=_on_progress,
+        )
+    finally:
+        _overlay_state["cursor_mode"] = "glide"
 
 
 @mcp.tool()
