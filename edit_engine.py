@@ -37,6 +37,7 @@ import win32gui
 
 import bg_driver
 import decision_dialog
+from kernel import privacy_guard
 import native_bridge
 import pro_input
 
@@ -89,27 +90,9 @@ def _save_snapshot(hwnd: int, text: str, reason: str = "before_delete") -> None:
 
 
 def _redact_preview(text: str, max_len: int = 150) -> str:
-    """Mask sensitive secrets/passwords/IDs/phones in popup previews to prevent shoulder-surfing leaks."""
-    s = (text or "").strip()
-    if len(s) > max_len:
-        s = s[:max_len] + "…"
-    # Mask API keys / tokens
-    s = re.sub(
-        r"\b(sk-|ghp_|github_pat_|AKIA)([A-Za-z0-9_-]{4})[A-Za-z0-9_-]{6,}([A-Za-z0-9_-]{4})\b",
-        r"\1\2••••\3",
-        s,
-    )
-    # Mask password values after colon/= (preserving original spacing)
-    s = re.sub(
-        r"(密码|口令|password|passwd|secret|token)(\s*[:：=]\s*)(\S{2})\S+(\S{2})",
-        r"\1\2\3••••\4",
-        s,
-        flags=re.I,
-    )
-    # Mask Chinese mobile numbers & 16-19 digit card/ID numbers
-    s = re.sub(r"\b(1[3-9]\d)\d{4}(\d{4})\b", r"\1••••\2", s)
-    s = re.sub(r"\b(\d{4})\d{8,12}(\d{3}[\dXx])\b", r"\1••••••••\2", s)
-    return s
+    """Delegate to capture-layer single-source-of-truth privacy redactor."""
+    sanitized, _ = privacy_guard.redact_text((text or "").strip(), max_len=max_len)
+    return sanitized
 
 
 def _detect_mixed_tail_draft(text: str) -> Optional[dict[str, Any]]:

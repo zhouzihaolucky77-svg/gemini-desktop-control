@@ -26,6 +26,8 @@ import win32con
 import win32gui
 import win32ui
 
+from kernel import element_ir, privacy_guard
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OCR_PS1 = os.path.join(BASE_DIR, "_winrt_ocr.ps1")
 
@@ -98,6 +100,9 @@ def capture_window_image(hwnd: int) -> tuple[Optional[Image.Image], tuple[int, i
     """
     if not hwnd or not win32gui.IsWindow(hwnd):
         return None, (0, 0, 0, 0), "invalid_hwnd"
+    verdict = privacy_guard.check_window_privacy(hwnd)
+    if verdict.blocked:
+        return None, (0, 0, 0, 0), f"privacy_blocked:{verdict.reason}"
     if win32gui.IsIconic(hwnd):
         return None, (0, 0, 0, 0), "minimized"
 
@@ -205,6 +210,7 @@ def run_winrt_ocr(img: Image.Image, offset_x: int = 0, offset_y: int = 0, lang: 
             return parsed
 
         mapped_lines = []
+        redacted_lines = 0
         for ln in parsed.get("lines") or []:
             r = ln.get("rect") or [0, 0, 0, 0]
             sx1, sy1, sx2, sy2 = int(r[0]) + offset_x, int(r[1]) + offset_y, int(r[2]) + offset_x, int(r[3]) + offset_y
@@ -212,18 +218,23 @@ def run_winrt_ocr(img: Image.Image, offset_x: int = 0, offset_y: int = 0, lang: 
             for w in ln.get("words") or []:
                 wr = w.get("rect") or [0, 0, 0, 0]
                 wx1, wy1, wx2, wy2 = int(wr[0]) + offset_x, int(wr[1]) + offset_y, int(wr[2]) + offset_x, int(wr[3]) + offset_y
+                w_txt, _ = privacy_guard.redact_text(str(w.get("text", "")))
                 m_words.append({
-                    "text": w.get("text", ""),
+                    "text": w_txt,
                     "rect": [wx1, wy1, wx2, wy2],
                     "center": [int((wx1 + wx2) / 2), int((wy1 + wy2) / 2)],
                 })
+            l_txt, l_tags = privacy_guard.redact_text(str(ln.get("text", "")))
+            if l_tags:
+                redacted_lines += 1
             mapped_lines.append({
-                "text": ln.get("text", ""),
+                "text": l_txt,
                 "rect": [sx1, sy1, sx2, sy2],
                 "center": [int((sx1 + sx2) / 2), int((sy1 + sy2) / 2)],
                 "words": m_words,
+                "redacted": bool(l_tags),
             })
-        return {"ok": True, "lang": parsed.get("lang", lang), "lines": mapped_lines}
+        return {"ok": True, "lang": parsed.get("lang", lang), "lines": mapped_lines, "redacted_lines": redacted_lines}
     except Exception as e:
         return {"ok": False, "error": str(e), "lines": []}
     finally:
@@ -313,7 +324,13 @@ def build_som_annotated(
     global _SOM_MARKS, _SOM_TS, _SOM_HWND
     import uiautomation as auto
 
+    if hwnd:
+        verdict = privacy_guard.check_window_privacy(hwnd)
+        if verdict.blocked:
+            return {"ok": False, "privacy_blocked": True, "error": verdict.reason, "privacy": verdict.to_dict()}
+
     wl, wt, wr, wb = win_rect
+    ww, wh = max(1, wr - wl), max(1, wb - wt)
     target = auto.ControlFromHandle(hwnd) if hwnd else auto.GetForegroundControl()
     if target is None:
         return {"ok": False, "error": "Target window not found for SoM"}
@@ -322,6 +339,7 @@ def build_som_annotated(
     q = deque([(target, 0)])
     visited = 0
     raw_items: list[dict[str, Any]] = []
+    sensitive_rects: list[list[int]] = []
     seen_centers: list[tuple[int, int]] = []
 
     while q and time.time() < deadline and visited < 750 and len(raw_items) < max_items:
@@ -341,21 +359,37 @@ def build_som_annotated(
                         # Deduplicate controls stacked within 14px of an existing mark
                         if not any(abs(cx - px) < 14 and abs(cy - py) < 14 for px, py in seen_centers):
                             seen_centers.append((cx, cy))
-                            nm = (ctrl.Name or "").strip()
-                            raw_items.append({
-                                "type": ctype.replace("Control", ""),
-                                "name": nm[:52],
-                                "rect": [int(r.left), int(r.top), int(r.right), int(r.bottom)],
-                                "center": [cx, cy],
-                                "hwnd": int(ctrl.NativeWindowHandle or hwnd),
-                            })
+                            nm_raw = (ctrl.Name or "").strip()
+                            aid = (getattr(ctrl, "AutomationId", "") or "").strip()[:48]
+                            role = ctype.replace("Control", "")
+                            rect_l = [int(r.left), int(r.top), int(r.right), int(r.bottom)]
+                            sens, sens_tags = privacy_guard.is_sensitive_control(ctrl, nm_raw, aid, role, rect=rect_l)
+                            nm, txt_tags = privacy_guard.redact_text(nm_raw[:52])
+                            if sens and (("uia_password" in sens_tags) or (rh <= 96)):
+                                sensitive_rects.append(rect_l)
+                            sid = element_ir.make_stable_id(role, aid, nm, (cx - wl) / ww, (cy - wt) / wh)
+                            ir = element_ir.ElementIR(
+                                ref="",
+                                stable_id=sid,
+                                source="som",
+                                role=role,
+                                name=nm,
+                                automation_id=aid,
+                                rect=rect_l,
+                                center=[cx, cy],
+                                hwnd=int(ctrl.NativeWindowHandle or hwnd),
+                                redacted=bool(sens or txt_tags),
+                                privacy_tags=list(dict.fromkeys(sens_tags + txt_tags)),
+                            )
+                            raw_items.append(ir.to_dict())
             for ch in ctrl.GetChildren():
                 q.append((ch, depth + 1))
         except Exception:
             continue
 
-    # Draw Google-styled Set-of-Mark badges onto a copy of img
-    canvas = img.convert("RGBA")
+    # Capture-layer pixel masking BEFORE drawing badges or writing PNG to disk
+    safe_img, masked_cnt = privacy_guard.mask_sensitive_regions(img, win_rect, sensitive_rects)
+    canvas = (safe_img or img).convert("RGBA")
     draw = ImageDraw.Draw(canvas)
     font = _load_badge_font(13)
 
@@ -378,13 +412,17 @@ def build_som_annotated(
         draw.rounded_rectangle([bx1, by1, bx1 + tw, by1 + th], radius=5, fill=(*col, 240), outline=(255, 255, 255, 230), width=1)
         draw.text((bx1 + 5, by1 + 1), lbl, fill=(255, 255, 255, 255), font=font)
 
-        rec = {"id": idx, **it}
+        rec = {"id": idx, **it, "ref": f"m{idx}"}
         marks_map[idx] = rec
         summary.append({
             "id": idx,
+            "ref": f"m{idx}",
+            "stable_id": it.get("stable_id", ""),
+            "role": it.get("role", it["type"]),
             "type": it["type"],
             "name": it["name"],
             "center": it["center"],
+            **({"redacted": True} if it.get("redacted") else {}),
         })
 
     _SOM_MARKS = marks_map
@@ -400,9 +438,11 @@ def build_som_annotated(
 
     return {
         "ok": True,
+        "schema": "ElementIR/v7",
         "path": os.path.abspath(save_path) if save_path else "",
         "window_rect": [wl, wt, wr, wb],
         "mark_count": len(summary),
+        "masked_pixel_regions": masked_cnt,
         "marks": summary,
     }
 

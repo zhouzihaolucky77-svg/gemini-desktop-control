@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw
 import win32gui
 
 import bg_driver
+from kernel import element_ir, privacy_guard
 import native_bridge
 import reliability
 import vision_tools
@@ -47,11 +48,7 @@ _LAST_HWND: int = 0
 
 
 def _make_stable_id(ctype: str, auto_id: str, name: str, rel_cx: float, rel_cy: float) -> str:
-    # Quantize relative coords to 5% grid so minor resizes/shifts preserve the same fingerprint
-    q_x = int(round(rel_cx * 20))
-    q_y = int(round(rel_cy * 20))
-    raw = f"{ctype}|{auto_id}|{name[:32]}|{q_x},{q_y}"
-    return hashlib.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()[:8]
+    return element_ir.make_stable_id(ctype, auto_id, name, rel_cx, rel_cy)
 
 
 def _compute_state_hash(entries: list[dict[str, Any]]) -> str:
@@ -152,16 +149,33 @@ def observe_window_state(
     except Exception:
         pass
 
+    # Capture-layer privacy blacklist check BEFORE grabbing pixels or UIA tree
+    verdict = privacy_guard.check_window_privacy(hwnd, title=title)
+    if verdict.blocked:
+        return {
+            "ok": False,
+            "schema": "ElementIR/v7",
+            "hwnd": hwnd,
+            "title": title,
+            "process_name": verdict.process_name,
+            "privacy_blocked": True,
+            "error": verdict.reason,
+            "privacy": verdict.to_dict(),
+        }
+
     img, win_rect, cap_mode = vision_tools.capture_window_image(hwnd)
     wl, wt, wr, wb = win_rect
     ww = max(1, wr - wl)
     wh = max(1, wb - wt)
 
-    # 1. Fast BFS over UIA tree extracting semantic patterns, live states & named status readouts
+    # 1. Fast BFS over UIA tree extracting unified ElementIR, live states, and capture-layer redactions
+    ir_elements: list[element_ir.ElementIR] = []
     entries: list[dict[str, Any]] = []
     status_texts: list[dict[str, Any]] = []
     seen_centers: list[tuple[int, int]] = []
     uia_boxes: list[list[int]] = []
+    sensitive_rects: list[list[int]] = []
+    redacted_count = 0
 
     target = auto.ControlFromHandle(hwnd)
     if target is not None:
@@ -178,12 +192,15 @@ def observe_window_state(
             try:
                 ctype = ctrl.ControlTypeName
                 if ctype == "TextControl" and len(status_texts) < 16:
-                    nm_t = (ctrl.Name or "").strip()
+                    nm_raw_t = (ctrl.Name or "").strip()
                     aid_t = (getattr(ctrl, "AutomationId", "") or "").strip()
-                    if nm_t and (aid_t or len(nm_t) <= 80):
-                        # Only track meaningful status/result texts with AutomationId or concise labels
-                        if aid_t and not any(st["automation_id"] == aid_t and st["text"] == nm_t for st in status_texts):
-                            status_texts.append({"automation_id": aid_t[:48], "text": nm_t[:120]})
+                    if nm_raw_t and (aid_t or len(nm_raw_t) <= 80):
+                        if aid_t:
+                            nm_t, st_tags = privacy_guard.redact_text(nm_raw_t[:120])
+                            if st_tags:
+                                redacted_count += 1
+                            if not any(st["automation_id"] == aid_t and st["text"] == nm_t for st in status_texts):
+                                status_texts.append({"automation_id": aid_t[:48], "text": nm_t, **({"redacted": True} if st_tags else {})})
                 if ctype in _INTERACTIVE_AND_STATE_TYPES:
                     r = ctrl.BoundingRectangle
                     rw, rh = r.width(), r.height()
@@ -196,38 +213,70 @@ def observe_window_state(
                         if wl - 4 <= cx <= wr + 4 and wt - 4 <= cy <= wb + 4:
                             if not any(abs(cx - px) < 12 and abs(cy - py) < 12 for px, py in seen_centers):
                                 seen_centers.append((cx, cy))
-                                nm = (ctrl.Name or "").strip()[:64]
+                                nm_raw = (ctrl.Name or "").strip()[:64]
                                 aid = (getattr(ctrl, "AutomationId", "") or "").strip()[:48]
+                                short_type = ctype.replace("Control", "")
+                                rect_l = [int(r.left), int(r.top), int(r.right), int(r.bottom)]
                                 pats, state = bg_driver.inspect_control_patterns(ctrl)
+
+                                sens, sens_tags = privacy_guard.is_sensitive_control(ctrl, nm_raw, aid, short_type, rect=rect_l)
+                                nm, nm_tags = privacy_guard.redact_text(nm_raw)
+                                val_tags: list[str] = []
+                                if sens:
+                                    # Mask pixels for real password controls or compact secret inputs
+                                    if ("uia_password" in sens_tags) or (rh <= 96):
+                                        sensitive_rects.append(rect_l)
+                                    if "value" in state and state["value"]:
+                                        state["value"] = "[REDACTED]"
+                                elif "value" in state and isinstance(state["value"], str) and state["value"]:
+                                    red_val, val_tags = privacy_guard.redact_text(state["value"])
+                                    state["value"] = red_val
+                                    # Only pixel-blur compact single-line inputs; large editors keep text redacted
+                                    # in ElementIR without blurring the entire editor pane!
+                                    if val_tags and rh <= 72:
+                                        sensitive_rects.append(rect_l)
+
+                                all_ptags = list(dict.fromkeys(sens_tags + nm_tags + val_tags))
+                                if all_ptags:
+                                    redacted_count += 1
+
                                 e_idx += 1
                                 rel_cx = (cx - wl) / ww
                                 rel_cy = (cy - wt) / wh
-                                short_type = ctype.replace("Control", "")
                                 sid = _make_stable_id(short_type, aid, nm, rel_cx, rel_cy)
-                                rect_l = [int(r.left), int(r.top), int(r.right), int(r.bottom)]
                                 uia_boxes.append(rect_l)
-                                entries.append({
-                                    "ref": f"e{e_idx}",
-                                    "stable_id": sid,
-                                    "source": "uia",
-                                    "type": short_type,
-                                    "name": nm,
-                                    "automation_id": aid,
-                                    "patterns": pats,
-                                    "state": state,
-                                    "rect": rect_l,
-                                    "center": [cx, cy],
-                                    "hwnd": int(ctrl.NativeWindowHandle or hwnd),
-                                    "_ctrl": ctrl,
-                                })
+                                ir = element_ir.ElementIR(
+                                    ref=f"e{e_idx}",
+                                    stable_id=sid,
+                                    source="uia",
+                                    role=short_type,
+                                    name=nm,
+                                    automation_id=aid,
+                                    patterns=pats,
+                                    state=state,
+                                    rect=rect_l,
+                                    center=[cx, cy],
+                                    hwnd=int(ctrl.NativeWindowHandle or hwnd),
+                                    confidence=1.0,
+                                    redacted=bool(all_ptags),
+                                    privacy_tags=all_ptags,
+                                    _ctrl=ctrl,
+                                )
+                                ir_elements.append(ir)
+                                entries.append(ir.to_dict(include_ctrl=True))
                 for ch in ctrl.GetChildren():
                     q.append((ch, depth + 1))
             except Exception:
                 continue
 
+    # Capture-layer pixel masking BEFORE OCR or saving screenshot to disk!
+    masked_pixel_regions = 0
+    if img is not None and sensitive_rects:
+        img, masked_pixel_regions = privacy_guard.mask_sensitive_regions(img, win_rect, sensitive_rects)
+
     uia_count = len(entries)
 
-    # 2. Tri-Modal Auto WinRT OCR Fusion (activates on sparse/self-drawn UIs or when requested!)
+    # 2. Tri-Modal Auto WinRT OCR Fusion (runs on ALREADY pixel-masked image!)
     ocr_mode = (include_ocr or "auto").strip().lower()
     ocr_ran = False
     ocr_added = 0
@@ -243,7 +292,6 @@ def observe_window_state(
                 if not ltxt:
                     continue
                 cx, cy = ln["center"]
-                # Skip OCR boxes whose center already falls inside a known UIA control
                 covered = any(b[0] <= cx <= b[2] and b[1] <= cy <= b[3] for b in uia_boxes)
                 if covered:
                     continue
@@ -255,20 +303,24 @@ def observe_window_state(
                 rel_cx = (cx - wl) / ww
                 rel_cy = (cy - wt) / wh
                 sid = _make_stable_id("OCRText", "", ltxt, rel_cx, rel_cy)
-                entries.append({
-                    "ref": f"o{o_idx}",
-                    "stable_id": sid,
-                    "source": "winrt_ocr",
-                    "type": "OCRText",
-                    "name": ltxt,
-                    "automation_id": "",
-                    "patterns": [],
-                    "state": {},
-                    "rect": ln["rect"],
-                    "center": [cx, cy],
-                    "hwnd": hwnd,
-                    "_ctrl": None,
-                })
+                was_red = bool(ln.get("redacted"))
+                if was_red:
+                    redacted_count += 1
+                ir_o = element_ir.ElementIR(
+                    ref=f"o{o_idx}",
+                    stable_id=sid,
+                    source="winrt_ocr",
+                    role="OCRText",
+                    name=ltxt,
+                    rect=ln["rect"],
+                    center=[cx, cy],
+                    hwnd=hwnd,
+                    confidence=0.92,
+                    redacted=was_red,
+                    privacy_tags=["ocr_redacted"] if was_red else [],
+                )
+                ir_elements.append(ir_o)
+                entries.append(ir_o.to_dict(include_ctrl=True))
 
     # 3. Compute State Hash & Semantic Delta Diff against prior snapshot of this HWND
     prev_snap = _SNAPSHOTS.get(hwnd)
@@ -348,9 +400,11 @@ def observe_window_state(
 
     return {
         "ok": True,
+        "schema": "ElementIR/v7",
         "hwnd": hwnd,
         "title": title,
         "class_name": cls_name,
+        "process_name": verdict.process_name,
         "window_rect": [wl, wt, wr, wb],
         "capture_mode": cap_mode,
         "screenshot_path": out_path,
@@ -362,6 +416,11 @@ def observe_window_state(
         "total_tokens": len(entries),
         "status_texts": status_texts,
         "modal_blocker": native_bridge.detect_modal_blocker(hwnd),
+        "privacy": {
+            "blocked": False,
+            "redacted_count": redacted_count,
+            "masked_pixel_regions": masked_pixel_regions,
+        },
         "elapsed_ms": int((time.time() - t0) * 1000),
         "delta": delta,
         "markdown_tree": "\n".join(md_lines),
