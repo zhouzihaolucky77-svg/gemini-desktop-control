@@ -502,6 +502,7 @@ def build_pill_sprite(
     font_pill: ImageFont.FreeTypeFont,
     anchor_rect: list[int] | None = None,
     light_mode: bool = True,
+    progress: float = -1.0,
 ) -> tuple[np.ndarray, int, int]:
     pill_text = f"{status} · ESC 终止"
     tmp_d = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
@@ -535,6 +536,14 @@ def build_pill_sprite(
     draw_sparkle(d, pad + 15, pad + pill_h / 2, 5.5, c_star + (225,))
     d.text((pad + 27, pad + 5), pill_text, font=font_pill, fill=txt_col)
 
+    # Optional subtle 2px Gemini progress whisper bar along bottom of pill
+    if 0.0 <= progress <= 1.0:
+        bar_x1 = pad + 14
+        bar_w = max(8, int((pill_w - 28) * progress))
+        bar_y = pad + pill_h - 3
+        c_bar = lerp_rgb(phase + 0.12)
+        d.rounded_rectangle([bar_x1, bar_y, bar_x1 + bar_w, bar_y + 2], radius=1, fill=c_bar + (215,))
+
     if anchor_rect:
         al, at, ar, _ab = anchor_rect
         cx = (al + ar) // 2
@@ -546,6 +555,47 @@ def build_pill_sprite(
         px = (sw - pill_w) // 2 - pad
         py = 10 - pad
     return pil_to_pbgra(im), px, py
+
+
+def build_reticle_sprite(rect: list[int], phase: float, prog: float) -> tuple[np.ndarray, int, int]:
+    """Build sleek 4-corner Gemini Target Lock Reticle that contracts softly onto a target control."""
+    x1, y1, x2, y2 = int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])
+    rw = max(14, min(1400, x2 - x1))
+    rh = max(14, min(700, y2 - y1))
+    # Smooth ease-out contraction + fade out
+    ease = 1.0 - (1.0 - min(1.0, prog / 0.45)) ** 3
+    expand = int(round((1.0 - ease) * 9))
+    fade = 1.0 if prog < 0.55 else max(0.0, 1.0 - (prog - 0.55) / 0.45)
+    alpha_main = int(225 * fade)
+    alpha_fill = int(26 * fade)
+
+    pad = 14
+    w = rw + pad * 2
+    h = rh + pad * 2
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+
+    bx1 = pad - expand
+    by1 = pad - expand
+    bx2 = pad + rw + expand
+    by2 = pad + rh + expand
+
+    c1 = lerp_rgb(phase)
+    c2 = lerp_rgb(phase + 0.38)
+    d.rounded_rectangle([bx1, by1, bx2, by2], radius=6, fill=c1 + (alpha_fill,), outline=c1 + (int(alpha_main * 0.45),), width=1)
+
+    clen = max(6, min(16, min(rw, rh) // 3))
+    # 4 crisp corner brackets
+    for (cx, cy, sx, sy, col) in (
+        (bx1, by1, 1, 1, c1),
+        (bx2, by1, -1, 1, c2),
+        (bx1, by2, 1, -1, c2),
+        (bx2, by2, -1, -1, c1),
+    ):
+        d.line([(cx, cy), (cx + sx * clen, cy)], fill=col + (alpha_main,), width=2)
+        d.line([(cx, cy), (cx, cy + sy * clen)], fill=col + (alpha_main,), width=2)
+
+    return pil_to_pbgra(im), x1 - pad, y1 - pad
 
 
 def build_ripple_sprite(phase: float, ripple_prog: float) -> tuple[np.ndarray, int]:
@@ -939,6 +989,12 @@ def run_overlay(state_file: str, abort_file: str):
     ripple_start = -10.0
     ripple_pos = None
     last_click_ts = 0.0
+    lock_start = -10.0
+    lock_rect = None
+    last_lock_ts = 0.0
+    pill_alpha = 1.0
+    pill_hover_check_frame = -100
+    pill_near_mouse = False
     phase = 0.0
 
     # Smart caches
@@ -957,6 +1013,7 @@ def run_overlay(state_file: str, abort_file: str):
         nonlocal path_active, path_p0, path_p1, path_p2, path_p3, path_t0, path_dur
         nonlocal ime_x, ime_y, ime_tgt_x, ime_tgt_y, has_ime_pos
         nonlocal last_click_ts, ripple_start, ripple_pos
+        nonlocal last_lock_ts, lock_start, lock_rect
         state.update(data)
         mode = str(state.get("cursor_mode") or "glide").lower()
         cur = state.get("cursor")
@@ -991,6 +1048,11 @@ def run_overlay(state_file: str, abort_file: str):
             last_click_ts = cts
             ripple_start = time.perf_counter()
             ripple_pos = (float(state["click_pos"][0]), float(state["click_pos"][1]))
+        lts = float(state.get("lock_ts") or 0.0)
+        if lts > last_lock_ts and state.get("lock_rect") and len(state["lock_rect"]) == 4:
+            last_lock_ts = lts
+            lock_start = time.perf_counter()
+            lock_rect = [int(v) for v in state["lock_rect"]]
         ime_data = state.get("ime")
         if isinstance(ime_data, dict) and ime_data.get("visible") and ime_data.get("pos"):
             ip = ime_data["pos"]
@@ -1153,16 +1215,37 @@ def run_overlay(state_file: str, abort_file: str):
             # 6. 140Hz Procedural 4-Strip Aurora Border (<0.6ms vs 62.9ms!)
             border_engine.render_into(surface.arr, phase, live_rect, target_hidden, curr_dirty)
 
-            # 7. Compact status whisper pill
+            # 7. Compact status whisper pill (with Anti-Occlusion mouse proximity fade + optional progress bar)
             light_mode = (str(state.get("theme") or "light").lower() != "dark")
             status_str = str(state.get("status") or "Gemini 正在后台协助操作")
+            prog_val = float(state.get("progress", -1.0))
             pill_anchor = live_rect if (th and live_rect) else None
             if not target_hidden:
-                pill_key = (status_str, frame_idx // pill_interval, tuple(pill_anchor) if pill_anchor else None, light_mode)
+                pill_key = (status_str, frame_idx // pill_interval, tuple(pill_anchor) if pill_anchor else None, light_mode, round(prog_val, 2))
                 if pill_key != last_pill_key or pill_cache is None:
-                    pill_cache = build_pill_sprite(sw, phase, status_str, font_pill, pill_anchor, light_mode=light_mode)
+                    pill_cache = build_pill_sprite(sw, phase, status_str, font_pill, pill_anchor, light_mode=light_mode, progress=prog_val)
                     last_pill_key = pill_key
-                blit_over(surface.arr, pill_cache[0], pill_cache[1], pill_cache[2], dirty_list=curr_dirty)
+                p_arr, px, py = pill_cache
+                if (frame_idx - pill_hover_check_frame) >= max(4, target_fps // 25):
+                    pill_hover_check_frame = frame_idx
+                    try:
+                        mx, my = win32api.GetCursorPos()
+                        ph_h, pw_w = p_arr.shape[:2]
+                        pill_near_mouse = (px - 28 <= mx <= px + pw_w + 28) and (py - 24 <= my <= py + ph_h + 24)
+                    except Exception:
+                        pill_near_mouse = False
+                tgt_pa = 0.16 if pill_near_mouse else 1.0
+                pill_alpha += (tgt_pa - pill_alpha) * min(1.0, dt * 10.0)
+                blit_over(surface.arr, p_arr, px, py, opacity=pill_alpha, dirty_list=curr_dirty)
+
+            # 7.5 Target Lock Reticle (0.45s futuristic corner-bracket lock on UIA/SoM/OCR targets)
+            if lock_rect is not None:
+                l_prog = (t_frame_start - lock_start) / 0.48
+                if 0.0 <= l_prog < 1.0:
+                    ret_arr, rx, ry = build_reticle_sprite(lock_rect, phase, l_prog)
+                    blit_over(surface.arr, ret_arr, rx, ry, dirty_list=curr_dirty)
+                else:
+                    lock_rect = None
 
             # 8. Radial click ripple
             if ripple_pos is not None:
