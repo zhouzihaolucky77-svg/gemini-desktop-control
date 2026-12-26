@@ -405,6 +405,18 @@ def _ensure_overlay(status: str = "Gemini 正在后台协助操作"):
             _overlay_state["target_hwnd"] = 0
             _overlay_state["target_rect"] = None
 
+    # Self-heal: if an existing overlay process never published its UDP port (e.g. hung startup), terminate & respawn
+    if _overlay_proc is not None and _overlay_proc.poll() is None and _refresh_overlay_port() == 0:
+        try:
+            _overlay_proc.terminate()
+            _overlay_proc.wait(timeout=1.0)
+        except Exception:
+            try:
+                _overlay_proc.kill()
+            except Exception:
+                pass
+        _overlay_proc = None
+
     if _overlay_proc is None or _overlay_proc.poll() is not None:
         _overlay_port = 0
         try:
@@ -420,14 +432,23 @@ def _ensure_overlay(status: str = "Gemini 正在后台协助操作"):
             err_fh = open(err_log_path, "wb")
         except Exception:
             err_fh = subprocess.DEVNULL
+        # CRITICAL Windows MCP fix: NEVER inherit the parent MCP server's synchronous stdin pipe!
+        # Otherwise Python's child init_sys_streams() -> NtQueryInformationFile(stdin) deadlocks in
+        # kernel WaitReason=Executive whenever the parent MCP loop has an active blocking ReadFile(stdin).
+        child_env = os.environ.copy()
+        child_env.setdefault("OPENBLAS_NUM_THREADS", "1")
+        child_env.setdefault("OMP_NUM_THREADS", "1")
         _overlay_proc = subprocess.Popen(
             [sys.executable, OVERLAY_SCRIPT, STATE_FILE, ABORT_FILE],
             creationflags=creationflags,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=err_fh,
+            close_fds=True,
+            env=child_env,
         )
         # Wait briefly for overlay UDP port to come online (~150-300ms)
-        deadline = time.time() + 1.5
+        deadline = time.time() + 2.0
         while time.time() < deadline:
             if _refresh_overlay_port() > 0:
                 break
