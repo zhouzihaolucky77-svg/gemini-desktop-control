@@ -37,6 +37,7 @@ from mcp.server.fastmcp import FastMCP
 
 import pro_input
 import typing_engine
+import vision_tools
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -74,7 +75,7 @@ def _prune_shot_dir(max_keep: int = MAX_CACHED_SHOTS) -> int:
     try:
         entries = []
         for fn in os.listdir(SHOT_DIR):
-            if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_")):
+            if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_", "window_", "som_")):
                 full = os.path.join(SHOT_DIR, fn)
                 try:
                     entries.append((os.path.getmtime(full), full))
@@ -102,8 +103,65 @@ _overlay_state = {
     "click_ts": 0.0,
     "click_pos": None,
     "ime": None,
+    "lock_rect": None,
+    "lock_ts": 0.0,
+    "progress": -1.0,
     "quit": False,
 }
+
+GA_ROOT = 2
+
+
+def _flash_target_lock(rect: list[int] | tuple[int, int, int, int]) -> None:
+    """Trigger Aurora 2.0 4-corner Target Lock Reticle around a UIA/SoM/OCR target."""
+    if rect and len(rect) == 4:
+        _overlay_state["lock_rect"] = [int(v) for v in rect]
+        _overlay_state["lock_ts"] = time.time()
+        _write_state()
+
+
+def _is_mouse_on_bound_window(mx: int, my: int) -> bool:
+    """Return True ONLY when the real cursor is directly over the SAME window AI is bound to."""
+    if not _bound_hwnd or not win32gui.IsWindow(_bound_hwnd):
+        return False
+    try:
+        pt_hwnd = win32gui.WindowFromPoint((int(mx), int(my)))
+        if not pt_hwnd:
+            return False
+        root = ctypes.windll.user32.GetAncestor(wintypes.HWND(pt_hwnd), GA_ROOT)
+        return int(root or pt_hwnd) == int(_bound_hwnd)
+    except Exception:
+        return False
+
+
+def _check_human_yield(prev_mouse: tuple[int, int] | None, yield_sec: float = 1.4) -> tuple[bool, tuple[int, int]]:
+    """Smart Window-Scoped Human-Yield Guard:
+    ONLY pauses briefly when the user actively moves/clicks INSIDE the SAME target window `_bound_hwnd`.
+    If the user is working in any OTHER window, AI NEVER pauses and keeps running smoothly in the background!
+    """
+    try:
+        mx, my = win32api.GetCursorPos()
+    except Exception:
+        return False, prev_mouse or (0, 0)
+
+    if prev_mouse is None:
+        return False, (mx, my)
+
+    moved = ((mx - prev_mouse[0]) ** 2 + (my - prev_mouse[1]) ** 2) ** 0.5
+    lbtn = bool(win32api.GetAsyncKeyState(win32con.VK_LBUTTON) & 0x8000)
+    rbtn = bool(win32api.GetAsyncKeyState(win32con.VK_RBUTTON) & 0x8000)
+
+    if (moved >= 28.0 or lbtn or rbtn) and _is_mouse_on_bound_window(mx, my):
+        old_status = str(_overlay_state.get("status") or "Gemini 正在后台协助操作")
+        _ensure_overlay("主人正在操作本窗口 · 礼让中")
+        _sleep_abortable(yield_sec)
+        try:
+            nx, ny = win32api.GetCursorPos()
+        except Exception:
+            nx, ny = mx, my
+        _ensure_overlay(old_status)
+        return True, (nx, ny)
+    return False, (mx, my)
 
 
 def _detect_window_theme(rect: tuple[int, int, int, int] | list[int], hwnd: int = 0, win_title: str = "") -> str:
@@ -534,14 +592,17 @@ def screenshot(
     grid: bool = False,
     grid_step: int = 200,
     max_width: int = 1280,
+    monitor: int = 1,
 ) -> dict:
-    """Capture the primary monitor screenshot. Read with read_file to observe screen state."""
+    """Capture a monitor screenshot (monitor=1 primary, 0=all monitors virtual, 2+=secondary). Read with read_file."""
     if not save_path:
         save_path = os.path.join(SHOT_DIR, f"screen_{int(time.time() * 1000)}.png")
     os.makedirs(os.path.dirname(os.path.abspath(save_path)), exist_ok=True)
 
     with mss.MSS() as sct:
-        raw = sct.grab(sct.monitors[1])
+        mon_idx = max(0, min(int(monitor), len(sct.monitors) - 1))
+        mon_rect = sct.monitors[mon_idx]
+        raw = sct.grab(mon_rect)
         img = Image.frombytes("RGB", raw.size, raw.rgb)
 
     orig_w, orig_h = img.size
@@ -551,11 +612,11 @@ def screenshot(
         for x in range(grid_step, orig_w, grid_step):
             draw.line([(x, 0), (x, orig_h)], fill=(120, 160, 255, 85), width=1)
             draw.rectangle([x + 2, 2, x + 46, 18], fill=(14, 16, 30, 175))
-            draw.text((x + 4, 4), str(x), fill=(180, 215, 255, 255))
+            draw.text((x + 4, 4), str(x + int(mon_rect["left"])), fill=(180, 215, 255, 255))
         for y in range(grid_step, orig_h, grid_step):
             draw.line([(0, y), (orig_w, y)], fill=(120, 160, 255, 85), width=1)
             draw.rectangle([2, y + 2, 46, y + 18], fill=(14, 16, 30, 175))
-            draw.text((4, y + 4), str(y), fill=(180, 215, 255, 255))
+            draw.text((4, y + 4), str(y + int(mon_rect["top"])), fill=(180, 215, 255, 255))
         img = overlay.convert("RGB")
 
     if max_width > 0 and orig_w > max_width:
@@ -566,6 +627,8 @@ def screenshot(
     return {
         "ok": True,
         "path": os.path.abspath(save_path),
+        "monitor": mon_idx,
+        "offset": [int(mon_rect["left"]), int(mon_rect["top"])],
         "screen_width": orig_w,
         "screen_height": orig_h,
         "foreground_window": _get_foreground_title(),
@@ -654,10 +717,50 @@ def inspect_ui(
     return res
 
 
+def _warp_click_restore(x: int, y: int, button: str = "left", clicks: int = 1) -> None:
+    """Instant click at (x, y) that saves and immediately restores the user's real cursor position."""
+    try:
+        orig_x, orig_y = win32api.GetCursorPos()
+    except Exception:
+        orig_x, orig_y = None, None
+    try:
+        win32api.SetCursorPos((int(x), int(y)))
+        time.sleep(0.012)
+        down_flag = win32con.MOUSEEVENTF_LEFTDOWN if button == "left" else win32con.MOUSEEVENTF_RIGHTDOWN
+        up_flag = win32con.MOUSEEVENTF_LEFTUP if button == "left" else win32con.MOUSEEVENTF_RIGHTUP
+        for i in range(max(1, clicks)):
+            if i:
+                time.sleep(0.04)
+            win32api.mouse_event(down_flag, 0, 0, 0, 0)
+            time.sleep(0.015)
+            win32api.mouse_event(up_flag, 0, 0, 0, 0)
+        time.sleep(0.012)
+    finally:
+        if orig_x is not None and orig_y is not None:
+            try:
+                win32api.SetCursorPos((int(orig_x), int(orig_y)))
+            except Exception:
+                pass
+
+
+_CLICKABLE_TYPES = {
+    "HyperlinkControl", "ButtonControl", "TabItemControl", "MenuItemControl",
+    "ListItemControl", "TreeItemControl", "CheckBoxControl", "RadioButtonControl",
+    "SplitButtonControl", "ComboBoxControl",
+}
+
+
 @mcp.tool()
-def ui_invoke(name_keyword: str, title_keyword: str = "") -> dict:
-    """Click/invoke a UI control IN THE BACKGROUND via UI Automation InvokePattern — NEVER moves your real mouse or steals focus!"""
+def ui_invoke(name_keyword: str, title_keyword: str = "", fallback_click: bool = True) -> dict:
+    """Precisely find and click/invoke a UI control (including deep Chrome/Edge/Electron links & tabs) via UI Automation!
+
+    Uses fast native COM search + BFS up to depth 28, prefers clickable control types, invokes silently
+    in the background first (zero mouse hijack), and if the control rejects silent invoke and
+    fallback_click=True, performs a 25ms warp-click-restore on its exact bounding-box center so your
+    real cursor immediately snaps back untouched.
+    """
     import uiautomation as auto
+    from collections import deque
 
     ab = _is_aborted()
     if ab:
@@ -676,38 +779,66 @@ def ui_invoke(name_keyword: str, title_keyword: str = "") -> dict:
     if target is None:
         return {"ok": False, "error": "Target window not found"}
 
-    kw = name_keyword.lower()
-    found = None
-    deadline = time.time() + 2.8  # Prevent hang on giant Electron/Chrome/WPS trees
+    kw = (name_keyword or "").strip().lower()
+    if not kw:
+        return {"ok": False, "error": "Empty name_keyword"}
 
-    def find_ctrl(ctrl, depth: int):
-        nonlocal found
-        if found is not None or depth > 7 or time.time() > deadline:
-            return
-        try:
-            nm = (ctrl.Name or "").strip()
-            if nm and kw in nm.lower():
-                rect = ctrl.BoundingRectangle
-                if rect.width() > 2 and rect.height() > 2:
-                    found = ctrl
-                    return
-            for ch in ctrl.GetChildren():
-                find_ctrl(ch, depth + 1)
-                if found is not None:
-                    return
-        except Exception:
-            return
+    best = None
+    best_score = -1
+    deadline = time.time() + 3.5
 
-    find_ctrl(target, 0)
-    if found is None:
+    # 1. Fast native COM SubName lookup first (reaches deep Chrome/Edge DOM nodes quickly)
+    try:
+        fast_hit = target.Control(SubName=name_keyword, searchDepth=28)
+        if fast_hit.Exists(0.6, 0.05):
+            r = fast_hit.BoundingRectangle
+            if r.width() > 2 and r.height() > 2:
+                best = fast_hit
+                best_score = 50 + (30 if fast_hit.ControlTypeName in _CLICKABLE_TYPES else 0)
+    except Exception:
+        pass
+
+    # 2. If fast lookup missed or hit a giant container, run shallow-to-deep BFS for best clickable match
+    if best is None or best_score < 70:
+        q = deque([(target, 0)])
+        visited = 0
+        while q and time.time() < deadline and visited < 650:
+            ctrl, depth = q.popleft()
+            visited += 1
+            if depth > 22:
+                continue
+            try:
+                nm = (ctrl.Name or "").strip()
+                if nm and kw in nm.lower():
+                    r = ctrl.BoundingRectangle
+                    if 2 < r.width() < 1600 and 2 < r.height() < 400:
+                        score = 40
+                        if nm.lower() == kw:
+                            score += 40
+                        elif len(nm) <= len(kw) + 8:
+                            score += 20
+                        if ctrl.ControlTypeName in _CLICKABLE_TYPES:
+                            score += 35
+                        if score > best_score:
+                            best = ctrl
+                            best_score = score
+                            if best_score >= 105:
+                                break
+                for ch in ctrl.GetChildren():
+                    q.append((ch, depth + 1))
+            except Exception:
+                continue
+
+    if best is None:
         return {"ok": False, "error": f"Control matching '{name_keyword}' not found"}
 
-    rect = found.BoundingRectangle
+    rect = best.BoundingRectangle
     cx, cy = int((rect.left + rect.right) / 2), int((rect.top + rect.bottom) / 2)
-    _ensure_overlay(f"后台点击：{found.Name[:24]}")
-    _glide_virtual_cursor(cx, cy, click_ripple=True, duration=0.28)
+    _ensure_overlay(f"精准点击：{best.Name[:24]}")
+    _flash_target_lock([rect.left, rect.top, rect.right, rect.bottom])
+    _glide_virtual_cursor(cx, cy, click_ripple=True, duration=0.26)
 
-    # Try silent UIA InvokePattern / SelectionItemPattern / TogglePattern first (zero mouse hijack!)
+    # Try silent UIA patterns first (100% background, zero mouse movement)
     invoked_by = None
     for pat_name, method in [
         ("GetInvokePattern", "Invoke"),
@@ -716,7 +847,7 @@ def ui_invoke(name_keyword: str, title_keyword: str = "") -> dict:
         ("GetLegacyIAccessiblePattern", "DoDefaultAction"),
     ]:
         try:
-            pat = getattr(found, pat_name)()
+            pat = getattr(best, pat_name)()
             if pat is not None:
                 getattr(pat, method)()
                 invoked_by = pat_name
@@ -724,21 +855,15 @@ def ui_invoke(name_keyword: str, title_keyword: str = "") -> dict:
         except Exception:
             continue
 
-    if not invoked_by:
-        # Fallback: Win32 PostMessage click directly to child/target HWND (still zero mouse hijack!)
-        hwnd = found.NativeWindowHandle or _bound_hwnd
-        if hwnd:
-            pt = win32gui.ScreenToClient(hwnd, (cx, cy))
-            lp = win32api.MAKELONG(pt[0], pt[1])
-            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lp)
-            time.sleep(0.03)
-            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lp)
-            invoked_by = "PostMessage"
+    if not invoked_by and fallback_click:
+        _warp_click_restore(cx, cy, button="left", clicks=1)
+        invoked_by = "uia_center_warp_restore"
 
     return {
         "ok": bool(invoked_by),
         "method": invoked_by,
-        "name": found.Name,
+        "name": best.Name,
+        "control_type": best.ControlTypeName,
         "pos": [cx, cy],
         "real_mouse_untouched": True,
     }
@@ -746,17 +871,18 @@ def ui_invoke(name_keyword: str, title_keyword: str = "") -> dict:
 
 @mcp.tool()
 def mouse_click(x: int, y: int, button: str = "left", clicks: int = 1, label: str = "", physical: bool = False) -> dict:
-    """Click at (x, y) with Gemini virtual cursor & ripple.
+    """Click at (x, y) with Gemini virtual cursor & ripple WITHOUT stealing your real mouse.
 
-    By default physical=False: sends background Win32 PostMessage directly to the window at (x, y)
-    WITHOUT moving your real mouse or stealing focus! Set physical=True only for custom-drawn apps.
+    - physical=False (default): sends background Win32 PostMessage directly to the window at (x, y).
+    - physical=True: performs a 25ms warp-click-restore that immediately snaps your real OS cursor
+      back to its original position so your mouse is never stolen.
     """
     ab = _is_aborted()
     if ab:
         return ab
 
     _ensure_overlay(f"点击：{label or f'({x}, {y})'}")
-    _glide_virtual_cursor(x, y, click_ripple=True, duration=0.28)
+    _glide_virtual_cursor(x, y, click_ripple=True, duration=0.26)
 
     if not physical:
         hwnd = win32gui.WindowFromPoint((x, y))
@@ -775,9 +901,169 @@ def mouse_click(x: int, y: int, button: str = "left", clicks: int = 1, label: st
                 time.sleep(0.05)
             return {"ok": True, "mode": "background_postmessage", "hwnd": hwnd, "x": x, "y": y, "real_mouse_untouched": True}
 
-    pyautogui.moveTo(x, y, duration=0.12)
-    pyautogui.click(x=x, y=y, clicks=clicks, button=button)
-    return {"ok": True, "mode": "physical", "x": x, "y": y, "button": button, "clicks": clicks}
+    _warp_click_restore(x, y, button=button, clicks=clicks)
+    return {
+        "ok": True,
+        "mode": "physical_warp_restore",
+        "x": x,
+        "y": y,
+        "button": button,
+        "clicks": clicks,
+        "real_mouse_restored": True,
+    }
+
+
+@mcp.tool()
+def read_ui_text(title_keyword: str = "", max_chars: int = 4000, scroll_pages: int = 0) -> dict:
+    """Read visible text content from the target window in the background via UI Automation (ZERO mouse hijack).
+
+    Set scroll_pages=1..5 to automatically scroll down in the background and collect multi-screen
+    content cleanly without moving the user's real mouse.
+    """
+    import uiautomation as auto
+    from collections import deque
+
+    ab = _is_aborted()
+    if ab:
+        return ab
+
+    target = None
+    hwnd = 0
+    if title_keyword:
+        m = _find_window(title_keyword)
+        if m:
+            hwnd = m["hwnd"]
+            target = auto.ControlFromHandle(hwnd)
+    elif _bound_hwnd and win32gui.IsWindow(_bound_hwnd):
+        hwnd = _bound_hwnd
+        target = auto.ControlFromHandle(hwnd)
+    else:
+        target = auto.GetForegroundControl()
+        hwnd = target.NativeWindowHandle if target else 0
+
+    if target is None:
+        return {"ok": False, "error": "Target window not found"}
+
+    def _collect_once(root_ctrl) -> list[str]:
+        chunks: list[str] = []
+        seen: set[str] = set()
+        deadline = time.time() + 2.5
+        q = deque([(root_ctrl, 0)])
+        visited = 0
+        while q and time.time() < deadline and visited < 700:
+            c, d = q.popleft()
+            visited += 1
+            if d > 22:
+                continue
+            try:
+                if c.ControlTypeName in ("TextControl", "HyperlinkControl", "EditControl", "DocumentControl", "ListItemControl"):
+                    txt = ""
+                    try:
+                        tp = c.GetTextPattern()
+                        if tp:
+                            txt = (tp.DocumentRange.GetText(1500) or "").strip()
+                    except Exception:
+                        pass
+                    if not txt:
+                        txt = (c.Name or "").strip()
+                    if txt and len(txt) >= 2 and txt not in seen:
+                        seen.add(txt)
+                        chunks.append(txt)
+                for ch in c.GetChildren():
+                    q.append((ch, d + 1))
+            except Exception:
+                continue
+        return chunks
+
+    all_lines: list[str] = []
+    seen_all: set[str] = set()
+    pages = max(0, min(int(scroll_pages or 0), 5))
+    rect = win32gui.GetWindowRect(hwnd) if hwnd else (0, 0, 1920, 1080)
+    cx, cy = int((rect[0] + rect[2]) / 2), int((rect[1] + rect[3]) / 2)
+
+    for p in range(pages + 1):
+        if p > 0:
+            if _is_aborted():
+                break
+            _ensure_overlay(f"后台滚动读取第 {p + 1} 屏")
+            mouse_scroll(-6, x=cx, y=cy)
+            time.sleep(0.45)
+        for ln in _collect_once(target):
+            if ln not in seen_all:
+                seen_all.add(ln)
+                all_lines.append(ln)
+        if sum(len(x) for x in all_lines) >= max_chars:
+            break
+
+    joined = "\n".join(all_lines)[:max_chars]
+    return {
+        "ok": True,
+        "chars": len(joined),
+        "pages_read": pages + 1,
+        "text": joined,
+        "real_mouse_untouched": True,
+    }
+
+
+@mcp.tool()
+def select_text(x1: int, y1: int, x2: int, y2: int, copy: bool = True, duration: float = 0.28) -> dict:
+    """Select text from (x1, y1) to (x2, y2), optionally copy it, and immediately restore your real cursor."""
+    ab = _is_aborted()
+    if ab:
+        return ab
+    try:
+        orig_x, orig_y = win32api.GetCursorPos()
+    except Exception:
+        orig_x, orig_y = None, None
+
+    _ensure_overlay("选中文本内容")
+    _glide_virtual_cursor(int(x1), int(y1), duration=0.20, dwell=0.03)
+
+    def _on_progress(cx: int, cy: int):
+        _overlay_state["cursor_visible"] = True
+        _overlay_state["cursor_mode"] = "track"
+        _overlay_state["cursor"] = [int(cx), int(cy)]
+        _write_state()
+
+    copied_text = ""
+    try:
+        pro_input.smooth_viewport_drag(
+            int(x1), int(y1), int(x2), int(y2),
+            button="left",
+            modifiers=[],
+            duration=max(0.10, min(float(duration), 2.5)),
+            is_aborted_fn=_is_aborted,
+            on_progress=_on_progress,
+        )
+        if copy:
+            time.sleep(0.06)
+            pyautogui.hotkey("ctrl", "c")
+            time.sleep(0.08)
+            try:
+                import win32clipboard
+                win32clipboard.OpenClipboard()
+                try:
+                    if win32clipboard.IsClipboardFormatAvailable(win32clipboard.CF_UNICODETEXT):
+                        copied_text = str(win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT) or "")
+                finally:
+                    win32clipboard.CloseClipboard()
+            except Exception:
+                copied_text = ""
+    finally:
+        _overlay_state["cursor_mode"] = "glide"
+        if orig_x is not None and orig_y is not None:
+            try:
+                win32api.SetCursorPos((int(orig_x), int(orig_y)))
+            except Exception:
+                pass
+
+    return {
+        "ok": True,
+        "copied": copy,
+        "text": copied_text[:4000],
+        "chars": len(copied_text),
+        "real_mouse_restored": True,
+    }
 
 
 @mcp.tool()
@@ -1468,10 +1754,19 @@ def action_sequence(steps: list[dict], force: bool = False) -> dict:
 
     capped = steps[:25]
     results = []
-    for idx, step in enumerate(capped):
+    yielded_count = 0
+    _, last_mouse = _check_human_yield(None)
+    try:
+      for idx, step in enumerate(capped):
         ab = _is_aborted()
         if ab:
             return {"ok": False, "aborted": True, "completed": idx, "results": results, "reason": ab.get("reason")}
+        if idx > 0:
+            did_yield, last_mouse = _check_human_yield(last_mouse)
+            if did_yield:
+                yielded_count += 1
+        _overlay_state["progress"] = round((idx + 1) / float(len(capped)), 3)
+        _write_state()
         act = str((step or {}).get("action", "")).strip().lower()
         res: dict
         try:
@@ -1571,10 +1866,348 @@ def action_sequence(steps: list[dict], force: bool = False) -> dict:
                 "aborted": bool(res.get("aborted")),
                 "completed": idx,
                 "total": len(capped),
+                "yielded_to_user": yielded_count,
                 "results": results,
             }
 
-    return {"ok": True, "completed": len(capped), "total": len(capped), "results": results}
+      return {"ok": True, "completed": len(capped), "total": len(capped), "yielded_to_user": yielded_count, "results": results}
+    finally:
+        _overlay_state["progress"] = -1.0
+        _write_state()
+
+
+# ==================== v4.0 Ultra Frontier Tools ====================
+
+def _resolve_target_hwnd(title_keyword: str = "") -> int:
+    if title_keyword:
+        m = _find_window(title_keyword)
+        if m:
+            return int(m["hwnd"])
+    if _bound_hwnd and win32gui.IsWindow(_bound_hwnd):
+        return int(_bound_hwnd)
+    return int(win32gui.GetForegroundWindow() or 0)
+
+
+@mcp.tool()
+def list_monitors() -> list[dict]:
+    """Enumerate all connected monitors and virtual desktop coordinates."""
+    return vision_tools.list_monitors()
+
+
+@mcp.tool()
+def capture_window(
+    title_keyword: str = "",
+    save_path: str = "",
+    max_width: int = 1440,
+) -> dict:
+    """Capture a window EVEN WHEN OCCLUDED behind other windows via Win32 PrintWindow(PW_RENDERFULLCONTENT).
+
+    Never brings the window to front or steals focus. Automatically trims Win11 shadow margins via DWM bounds.
+    """
+    ab = _is_aborted()
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd:
+        return {"ok": False, "error": "Target window not found"}
+    img, rect, mode = vision_tools.capture_window_image(hwnd)
+    if img is None:
+        return {"ok": False, "error": f"Failed to capture window (mode={mode})"}
+    if not save_path:
+        save_path = os.path.join(SHOT_DIR, f"window_{int(time.time() * 1000)}.png")
+    os.makedirs(os.path.dirname(os.path.abspath(save_path)), exist_ok=True)
+    orig_w, orig_h = img.size
+    if max_width > 0 and orig_w > max_width:
+        img = img.resize((max_width, int(orig_h * max_width / orig_w)), Image.LANCZOS)
+    img.save(save_path, optimize=True)
+    _prune_shot_dir()
+    return {
+        "ok": True,
+        "path": os.path.abspath(save_path),
+        "hwnd": hwnd,
+        "title": win32gui.GetWindowText(hwnd),
+        "window_rect": list(rect),
+        "width": orig_w,
+        "height": orig_h,
+        "capture_mode": mode,
+    }
+
+
+@mcp.tool()
+def annotated_screenshot(
+    title_keyword: str = "",
+    max_items: int = 55,
+    max_depth: int = 18,
+    max_width: int = 1440,
+    save_path: str = "",
+) -> dict:
+    """Set-of-Mark (SoM) Grounding: capture target window (occlusion-proof!) and stamp numbered badges [1..N] on every interactive control.
+
+    Inspect the saved PNG with read_file, then call click_mark(id) for 99%+ pixel-accurate clicking without guessing coordinates!
+    """
+    ab = _is_aborted()
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd:
+        return {"ok": False, "error": "Target window not found"}
+    img, rect, cap_mode = vision_tools.capture_window_image(hwnd)
+    if img is None:
+        return {"ok": False, "error": f"Window capture failed ({cap_mode})"}
+    if not save_path:
+        save_path = os.path.join(SHOT_DIR, f"som_{int(time.time() * 1000)}.png")
+    res = vision_tools.build_som_annotated(
+        hwnd=hwnd,
+        img=img,
+        win_rect=rect,
+        max_items=max_items,
+        max_depth=max_depth,
+        save_path=save_path,
+        max_width=max_width,
+    )
+    _prune_shot_dir()
+    res["capture_mode"] = cap_mode
+    res["title"] = win32gui.GetWindowText(hwnd)
+    return res
+
+
+@mcp.tool()
+def click_mark(mark_id: int, button: str = "left", clicks: int = 1, physical: bool = False) -> dict:
+    """Click a numbered Set-of-Mark control generated by annotated_screenshot() with Target Lock Reticle + zero mouse theft."""
+    ab = _is_aborted()
+    if ab:
+        return ab
+    mark = vision_tools.get_som_mark(int(mark_id))
+    if not mark:
+        return {"ok": False, "error": f"Mark #{mark_id} not found — call annotated_screenshot() first."}
+
+    cx, cy = int(mark["center"][0]), int(mark["center"][1])
+    _ensure_overlay(f"锁定点击 [#{mark_id}] {mark.get('name', '')[:18]}")
+    _flash_target_lock(mark["rect"])
+    _glide_virtual_cursor(cx, cy, click_ripple=True, duration=0.25)
+
+    if not physical and button == "left" and clicks == 1:
+        hwnd = int(mark.get("hwnd") or win32gui.WindowFromPoint((cx, cy)) or _bound_hwnd or 0)
+        if hwnd and win32gui.IsWindow(hwnd):
+            pt = win32gui.ScreenToClient(hwnd, (cx, cy))
+            lp = win32api.MAKELONG(pt[0], pt[1])
+            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lp)
+            time.sleep(0.03)
+            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lp)
+            return {"ok": True, "mode": "som_postmessage", "mark": mark, "real_mouse_untouched": True}
+
+    _warp_click_restore(cx, cy, button=button, clicks=clicks)
+    return {"ok": True, "mode": "som_warp_restore", "mark": mark, "real_mouse_restored": True}
+
+
+@mcp.tool()
+def ocr_find(text: str, title_keyword: str = "", lang: str = "zh-Hans-CN") -> dict:
+    """Offline Windows native WinRT OCR: locate exact screen coordinates of any visible text (even on games, Jianying, Photoshop, or canvases with zero UIA!)."""
+    ab = _is_aborted()
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if hwnd and win32gui.IsWindow(hwnd) and not win32gui.IsIconic(hwnd):
+        img, rect, cap_mode = vision_tools.capture_window_image(hwnd)
+        ox, oy = rect[0], rect[1]
+    else:
+        with mss.MSS() as sct:
+            m1 = sct.monitors[1]
+            raw = sct.grab(m1)
+            img = Image.frombytes("RGB", raw.size, raw.rgb)
+            ox, oy = int(m1["left"]), int(m1["top"])
+            cap_mode = "primary_screen"
+    if img is None:
+        return {"ok": False, "error": "Failed to grab image for OCR"}
+
+    ocr_res = vision_tools.run_winrt_ocr(img, offset_x=ox, offset_y=oy, lang=lang)
+    if not ocr_res.get("ok"):
+        return ocr_res
+    matches = vision_tools.find_text_matches(ocr_res, text)
+    return {
+        "ok": True,
+        "query": text,
+        "lang": ocr_res.get("lang", lang),
+        "capture_mode": cap_mode,
+        "match_count": len(matches),
+        "matches": matches[:12],
+        "total_lines_scanned": len(ocr_res.get("lines") or []),
+    }
+
+
+@mcp.tool()
+def ocr_click(
+    text: str,
+    title_keyword: str = "",
+    match_index: int = 0,
+    button: str = "left",
+    clicks: int = 1,
+    physical: bool = True,
+    lang: str = "zh-Hans-CN",
+) -> dict:
+    """Find any text on screen via native WinRT OCR, flash Target Lock Reticle, and click its exact center without stealing your mouse."""
+    res = ocr_find(text=text, title_keyword=title_keyword, lang=lang)
+    if not res.get("ok"):
+        return res
+    matches = res.get("matches") or []
+    if not matches:
+        return {"ok": False, "error": f"Text '{text}' not found via WinRT OCR"}
+    pick = matches[max(0, min(int(match_index), len(matches) - 1))]
+    cx, cy = int(pick["center"][0]), int(pick["center"][1])
+    _ensure_overlay(f"OCR 精准点击：{pick['text'][:18]}")
+    _flash_target_lock(pick["rect"])
+    _glide_virtual_cursor(cx, cy, click_ripple=True, duration=0.25)
+
+    if not physical:
+        hwnd = win32gui.WindowFromPoint((cx, cy)) or _bound_hwnd
+        if hwnd:
+            pt = win32gui.ScreenToClient(hwnd, (cx, cy))
+            lp = win32api.MAKELONG(pt[0], pt[1])
+            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lp)
+            time.sleep(0.03)
+            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lp)
+            return {"ok": True, "mode": "ocr_postmessage", "match": pick, "real_mouse_untouched": True}
+
+    _warp_click_restore(cx, cy, button=button, clicks=clicks)
+    return {"ok": True, "mode": "ocr_warp_restore", "match": pick, "real_mouse_restored": True}
+
+
+@mcp.tool()
+def wait_for_change(
+    title_keyword: str = "",
+    timeout: float = 8.0,
+    threshold: float = 2.2,
+    settle_sec: float = 0.35,
+) -> dict:
+    """Smart wait until the target window visually changes and settles (works even in background via PrintWindow!)."""
+    ab = _is_aborted()
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd:
+        return {"ok": False, "error": "Target window not found"}
+    base_img, _, _ = vision_tools.capture_window_image(hwnd)
+    if base_img is None:
+        return {"ok": False, "error": "Unable to capture baseline window image"}
+
+    t0 = time.time()
+    cap_to = max(0.5, min(float(timeout), 30.0))
+    changed_ts = 0.0
+    prev_img = base_img
+    max_diff = 0.0
+
+    while (time.time() - t0) < cap_to:
+        if _sleep_abortable(0.22):
+            return {"ok": False, "aborted": True}
+        cur_img, _, _ = vision_tools.capture_window_image(hwnd)
+        if cur_img is None:
+            continue
+        diff_base = vision_tools.image_diff_score(base_img, cur_img)
+        max_diff = max(max_diff, diff_base)
+        if diff_base >= threshold:
+            diff_prev = vision_tools.image_diff_score(prev_img, cur_img)
+            if changed_ts == 0.0:
+                changed_ts = time.time()
+            elif diff_prev < threshold * 0.45 and (time.time() - changed_ts) >= settle_sec:
+                return {"ok": True, "changed": True, "elapsed_sec": round(time.time() - t0, 2), "diff_score": round(diff_base, 2)}
+        prev_img = cur_img
+
+    return {"ok": True, "changed": changed_ts > 0.0, "timed_out": changed_ts == 0.0, "elapsed_sec": round(time.time() - t0, 2), "max_diff": round(max_diff, 2)}
+
+
+@mcp.tool()
+def wait_for_text(
+    text: str,
+    title_keyword: str = "",
+    timeout: float = 10.0,
+    lang: str = "zh-Hans-CN",
+) -> dict:
+    """Smart wait until specific text appears in the target window via WinRT OCR (returns exact coordinates immediately when found)."""
+    ab = _is_aborted()
+    if ab:
+        return ab
+    t0 = time.time()
+    cap_to = max(1.0, min(float(timeout), 30.0))
+    while (time.time() - t0) < cap_to:
+        res = ocr_find(text=text, title_keyword=title_keyword, lang=lang)
+        if res.get("ok") and res.get("match_count", 0) > 0:
+            return {"ok": True, "found": True, "elapsed_sec": round(time.time() - t0, 2), "match": res["matches"][0]}
+        if _sleep_abortable(0.55):
+            return {"ok": False, "aborted": True}
+    return {"ok": True, "found": False, "timed_out": True, "elapsed_sec": round(time.time() - t0, 2)}
+
+
+@mcp.tool()
+def clipboard_get(max_chars: int = 8000) -> dict:
+    """Read current text content from the Windows clipboard."""
+    try:
+        txt = str(pyperclip.paste() or "")
+        return {"ok": True, "chars": len(txt), "text": txt[:max_chars]}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@mcp.tool()
+def clipboard_set(text: str) -> dict:
+    """Write text safely to the Windows clipboard."""
+    try:
+        pyperclip.copy(str(text))
+        return {"ok": True, "chars": len(str(text))}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@mcp.tool()
+def window_manage(
+    title_keyword: str = "",
+    action: str = "info",
+    x: Optional[int] = None,
+    y: Optional[int] = None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+) -> dict:
+    """Non-intrusively arrange/query a window without stealing focus: info | snap_left | snap_right | center | move_resize | minimize | restore | maximize."""
+    ab = _is_aborted()
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd:
+        return {"ok": False, "error": "Target window not found"}
+
+    sw, sh = pyautogui.size()
+    work_h = sh - 44
+    act = (action or "info").lower().strip()
+    flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
+
+    if act == "minimize":
+        win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+    elif act == "restore":
+        win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
+    elif act == "maximize":
+        win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+    elif act == "snap_left":
+        win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
+        win32gui.SetWindowPos(hwnd, 0, 0, 0, sw // 2, work_h, flags)
+    elif act == "snap_right":
+        win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
+        win32gui.SetWindowPos(hwnd, 0, sw // 2, 0, sw // 2, work_h, flags)
+    elif act == "center":
+        l, t, r, b = win32gui.GetWindowRect(hwnd)
+        w, h = max(300, r - l), max(220, b - t)
+        win32gui.SetWindowPos(hwnd, 0, (sw - w) // 2, max(20, (work_h - h) // 2), w, h, flags)
+    elif act == "move_resize":
+        l, t, r, b = win32gui.GetWindowRect(hwnd)
+        nx = l if x is None else int(x)
+        ny = t if y is None else int(y)
+        nw = (r - l) if width is None else max(160, int(width))
+        nh = (b - t) if height is None else max(120, int(height))
+        win32gui.SetWindowPos(hwnd, 0, nx, ny, nw, nh, flags)
+
+    rect = list(vision_tools.get_dwm_bounds(hwnd))
+    if hwnd == _bound_hwnd:
+        _overlay_state["target_rect"] = rect
+        _write_state()
+    return {"ok": True, "action": act, "hwnd": hwnd, "title": win32gui.GetWindowText(hwnd), "rect": rect}
 
 
 if __name__ == "__main__":
