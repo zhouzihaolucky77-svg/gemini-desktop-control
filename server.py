@@ -13,6 +13,7 @@ Key design principles (inspired by DeepSeek Computer Use & user feedback):
    for custom-drawn apps that ignore UIA & PostMessage.
 5. Global ESC kill-switch always active.
 """
+import atexit
 import ctypes
 from ctypes import wintypes
 import json
@@ -428,25 +429,33 @@ def _ensure_overlay(status: str = "Gemini 正在后台协助操作"):
         _last_heartbeat_ts = now
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         err_log_path = os.path.join(SHOT_DIR, "overlay_err.log")
+        err_fh = None
         try:
             err_fh = open(err_log_path, "wb")
         except Exception:
-            err_fh = subprocess.DEVNULL
+            err_fh = None
         # CRITICAL Windows MCP fix: NEVER inherit the parent MCP server's synchronous stdin pipe!
         # Otherwise Python's child init_sys_streams() -> NtQueryInformationFile(stdin) deadlocks in
         # kernel WaitReason=Executive whenever the parent MCP loop has an active blocking ReadFile(stdin).
         child_env = os.environ.copy()
         child_env.setdefault("OPENBLAS_NUM_THREADS", "1")
         child_env.setdefault("OMP_NUM_THREADS", "1")
-        _overlay_proc = subprocess.Popen(
-            [sys.executable, OVERLAY_SCRIPT, STATE_FILE, ABORT_FILE],
-            creationflags=creationflags,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=err_fh,
-            close_fds=True,
-            env=child_env,
-        )
+        try:
+            _overlay_proc = subprocess.Popen(
+                [sys.executable, OVERLAY_SCRIPT, STATE_FILE, ABORT_FILE],
+                creationflags=creationflags,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err_fh if err_fh is not None else subprocess.DEVNULL,
+                close_fds=True,
+                env=child_env,
+            )
+        finally:
+            if err_fh is not None:
+                try:
+                    err_fh.close()
+                except Exception:
+                    pass
         # Wait briefly for overlay UDP port to come online (~150-300ms)
         deadline = time.time() + 2.0
         while time.time() < deadline:
@@ -490,6 +499,9 @@ def _stop_overlay():
         reliability.LOOP_TRACKER.reset()
     except Exception:
         pass
+
+
+atexit.register(_stop_overlay)
 
 
 def _glide_virtual_cursor(x: int, y: int, click_ripple: bool = False, duration: float = 0.0, dwell: float = 0.14):
