@@ -37,6 +37,7 @@ import win32gui
 
 import bg_driver
 import decision_dialog
+import native_bridge
 import pro_input
 
 EM_SETSEL = 0x00B1
@@ -147,47 +148,224 @@ def get_last_snapshot(hwnd: int) -> Optional[dict[str, Any]]:
     return dq[-1] if dq else None
 
 
-def _find_editor_control(hwnd: int) -> tuple[Any, int]:
+def _ctrl_rect(ctrl: Any) -> Optional[list[int]]:
+    try:
+        br = ctrl.BoundingRectangle
+        if br and (br.right - br.left) >= 16 and (br.bottom - br.top) >= 12:
+            return [int(br.left), int(br.top), int(br.right), int(br.bottom)]
+    except Exception:
+        pass
+    return None
+
+
+def _is_ctrl_writable_editable(ctrl: Any) -> tuple[bool, bool]:
+    """Return (is_editable_type, is_writable) without accidentally picking read-only webpages or chat logs."""
     import uiautomation as auto
 
-    uia_ctrl = None
-    edit_hwnd = 0
-    if not hwnd or not win32gui.IsWindow(hwnd):
-        return None, 0
-
     try:
-        root = auto.ControlFromHandle(hwnd)
-        if root is not None:
-            for cls_fn in ("DocumentControl", "EditControl"):
-                try:
-                    c = getattr(root, cls_fn)(searchDepth=8)
-                    if c.Exists(0.35):
-                        uia_ctrl = c
-                        edit_hwnd = int(getattr(c, "NativeWindowHandle", 0) or 0)
-                        break
-                except Exception:
-                    continue
+        ct = getattr(ctrl, "ControlTypeName", "") or ""
+        if ct not in ("EditControl", "DocumentControl", "ComboBoxControl"):
+            return False, False
+        if not getattr(ctrl, "IsEnabled", True):
+            return False, False
+        # Check ValuePattern.IsReadOnly when present
+        has_vp = False
+        is_ro = None
+        try:
+            vp = ctrl.GetPattern(auto.PatternId.ValuePattern)
+            if vp is not None:
+                has_vp = True
+                is_ro = bool(getattr(vp, "IsReadOnly", False))
+        except Exception:
+            pass
+        if is_ro is True:
+            return True, False
+        # In browsers / Electron, a top-level DocumentControl without writable ValuePattern or focusability
+        # is usually the read-only webpage container — require focusability or EditControl!
+        focusable = bool(getattr(ctrl, "IsKeyboardFocusable", False))
+        if ct == "EditControl":
+            return True, True
+        if ct == "ComboBoxControl":
+            return True, bool(has_vp or focusable)
+        # DocumentControl (Notepad, Word/WPS, VS Code, rich editors): must be focusable or writable
+        return True, bool(has_vp or focusable)
+    except Exception:
+        return False, False
+
+
+def _is_word_like_window(hwnd: int) -> bool:
+    try:
+        cls = (win32gui.GetClassName(hwnd) or "").lower()
+        title = (win32gui.GetWindowText(hwnd) or "").lower()
+        return ("opusapp" in cls) or any(k in title for k in ("- word", "microsoft word", "wps 文字", "wps writer", ".docx", ".doc "))
+    except Exception:
+        return False
+
+
+def find_editable_control(hwnd: int, target_hint: str = "") -> dict[str, Any]:
+    """Universal cross-app input-box & editor resolver (Notepad, Word/WPS, QQ, WeChat, Chrome/Edge,
+    VS Code, Explorer, Settings, Forms, Search bars, Electron apps).
+
+    Returns: {uia_ctrl, edit_hwnd, rect, click_point, control_type, is_word_com}
+    """
+    import uiautomation as auto
+
+    out: dict[str, Any] = {
+        "uia_ctrl": None,
+        "edit_hwnd": 0,
+        "rect": None,
+        "click_point": None,
+        "control_type": "",
+        "is_word_com": False,
+    }
+    if not hwnd or not win32gui.IsWindow(hwnd):
+        return out
+
+    win_rc = win32gui.GetWindowRect(hwnd)
+    wl, wt, wr, wb = win_rc
+    win_h = max(1, wb - wt)
+    win_mid_y = wt + win_h * 0.48
+    win_title = (win32gui.GetWindowText(hwnd) or "").lower()
+    is_chat_app = any(k in win_title for k in ("qq", "微信", "wechat", "tim", "钉钉", "飞书", "telegram", "discord", "slack"))
+    hint_l = (target_hint or "").strip().lower()
+    want_search = any(k in hint_l for k in ("搜索", "search", "地址", "url", "查找"))
+    out["is_word_com"] = _is_word_like_window(hwnd)
+
+    # Priority 0 (Ultra-fast <15ms): If keyboard focus is ALREADY on a writable editable control inside hwnd, use it!
+    try:
+        foc = auto.GetFocusedControl()
+        if foc is not None:
+            fh = int(getattr(foc, "NativeWindowHandle", 0) or 0)
+            foc_rc = _ctrl_rect(foc)
+            same_win = False
+            if fh and win32gui.IsWindow(fh):
+                same_win = (win32gui.GetAncestor(fh, win32con.GA_ROOT) == win32gui.GetAncestor(hwnd, win32con.GA_ROOT))
+            elif foc_rc is not None:
+                cx_f = (foc_rc[0] + foc_rc[2]) / 2
+                cy_f = (foc_rc[1] + foc_rc[3]) / 2
+                same_win = (wl <= cx_f <= wr and wt <= cy_f <= wb)
+            if same_win:
+                ed, wr_ok = _is_ctrl_writable_editable(foc)
+                if ed and wr_ok and foc_rc is not None:
+                    nm = (getattr(foc, "Name", "") or "").lower()
+                    if not hint_l or hint_l in nm:
+                        out["uia_ctrl"] = foc
+                        out["edit_hwnd"] = fh
+                        out["rect"] = foc_rc
+                        out["control_type"] = getattr(foc, "ControlTypeName", "") or ""
     except Exception:
         pass
 
-    if not edit_hwnd:
+    # Priority 1 (Ranked fast shallow BFS across ANY app — avoids picking read-only webpages / chat logs!)
+    if out["uia_ctrl"] is None:
+        try:
+            root = auto.ControlFromHandle(hwnd)
+            if root is not None:
+                cands: list[tuple[float, Any, list[int], str]] = []
+                q = deque([(root, 0)])
+                visited = 0
+                while q and visited < 95:
+                    c, d = q.popleft()
+                    visited += 1
+                    if d > 8:
+                        continue
+                    try:
+                        ct = c.ControlTypeName
+                        if ct in ("EditControl", "DocumentControl", "ComboBoxControl"):
+                            ed, wr_ok = _is_ctrl_writable_editable(c)
+                            rc = _ctrl_rect(c)
+                            if ed and wr_ok and rc is not None:
+                                cw = rc[2] - rc[0]
+                                ch = rc[3] - rc[1]
+                                nm = (getattr(c, "Name", "") or "").lower()
+                                score = 0.0
+                                if ct == "EditControl":
+                                    score += 55.0
+                                elif ct == "DocumentControl":
+                                    score += 46.0
+                                else:
+                                    score += 30.0
+                                # Bonus for matching caller hint (e.g. "搜索" / "标题")
+                                if hint_l and hint_l in nm:
+                                    score += 45.0
+                                # In chat apps (QQ/WeChat/etc.), strongly prefer the bottom composer over top search bar!
+                                if is_chat_app and not want_search:
+                                    cy_c = (rc[1] + rc[3]) / 2.0
+                                    if cy_c > win_mid_y and ch >= 36:
+                                        score += 28.0
+                                    if any(sk in nm for sk in ("搜索", "search", "查找")):
+                                        score -= 35.0
+                                elif want_search and any(sk in nm for sk in ("搜索", "search", "地址", "address")):
+                                    score += 35.0
+                                # Prefer real editor areas over 20px tiny spinboxes
+                                if cw >= 160 and ch >= 24:
+                                    score += 12.0
+                                if cw >= 300 and ch >= 80:
+                                    score += 8.0
+                                cands.append((score, c, rc, ct))
+                                # Don't descend inside a leaf EditControl
+                                if ct == "EditControl":
+                                    continue
+                        for ch_c in c.GetChildren():
+                            q.append((ch_c, d + 1))
+                    except Exception:
+                        continue
+                if cands:
+                    cands.sort(key=lambda x: x[0], reverse=True)
+                    _, best_c, best_rc, best_ct = cands[0]
+                    out["uia_ctrl"] = best_c
+                    out["edit_hwnd"] = int(getattr(best_c, "NativeWindowHandle", 0) or 0)
+                    out["rect"] = best_rc
+                    out["control_type"] = best_ct
+        except Exception:
+            pass
+
+    # Priority 2: Win32 child HWND scan (RichEdit / Edit / Scintilla / Word _WwG)
+    if not out["edit_hwnd"]:
         found = []
+
         def _cb(h, _):
             cls = (win32gui.GetClassName(h) or "").lower()
-            if any(k in cls for k in ("richedit", "edit", "scintilla")):
-                found.append(h)
+            if any(k in cls for k in ("richedit", "edit", "scintilla", "_wwg")):
+                if win32gui.IsWindowVisible(h):
+                    found.append(h)
+
         try:
             win32gui.EnumChildWindows(hwnd, _cb, None)
         except Exception:
             pass
         if found:
-            edit_hwnd = int(found[0])
+            out["edit_hwnd"] = int(found[0])
+            if out["rect"] is None:
+                try:
+                    out["rect"] = list(win32gui.GetWindowRect(found[0]))
+                except Exception:
+                    pass
 
-    return uia_ctrl, edit_hwnd
+    # Compute natural human click target inside the resolved input box!
+    rc = out["rect"] or list(win_rc)
+    rl, rt, rr, rb = rc
+    rw, rh = max(1, rr - rl), max(1, rb - rt)
+    if rh >= 120:
+        # Multi-line editor / chat composer: click cleanly inside upper-left reading zone
+        cx = int(rl + min(96, max(28, rw * 0.16)))
+        cy = int(rt + min(56, max(24, rh * 0.18)))
+    else:
+        # Single-line search / address / form input: click comfortably left-of-center
+        cx = int(rl + min(110, max(24, rw * 0.30)))
+        cy = int(rt + rh * 0.5)
+    out["rect"] = [int(rl), int(rt), int(rr), int(rb)]
+    out["click_point"] = [cx, cy]
+    return out
+
+
+def _find_editor_control(hwnd: int, target_hint: str = "") -> tuple[Any, int]:
+    info = find_editable_control(hwnd, target_hint=target_hint)
+    return info["uia_ctrl"], int(info["edit_hwnd"] or 0)
 
 
 def scan_editor_tabs(hwnd: int) -> list[dict[str, Any]]:
-    """Inspect all open tabs in a multi-tab editor (e.g. Win11 Notepad) without stealing focus."""
+    """Fast cross-app multi-tab inspector (Win11 Notepad, VS Code, Notepad++, Edge/Chrome, WPS, Obsidian)."""
     import uiautomation as auto
 
     tabs: list[dict[str, Any]] = []
@@ -197,13 +375,22 @@ def scan_editor_tabs(hwnd: int) -> list[dict[str, Any]]:
         root = auto.ControlFromHandle(hwnd)
         if root is None:
             return tabs
-        # Fast shallow BFS (max depth 6) to find TabItemControls + New Tab button
-        q = deque([(root, 0)])
+        # Fast-path: jump straight to TabControl first (~12ms instead of 180-node full-tree walk!)
+        tab_roots = [root]
+        try:
+            tc = root.TabControl(searchDepth=5)
+            if tc.Exists(0.06):
+                tab_roots = [tc]
+        except Exception:
+            pass
+
+        q = deque([(tab_roots[0], 0)])
         visited = 0
-        while q and visited < 180 and len(tabs) < 16:
+        max_visit = 48 if tab_roots[0] is not root else 90
+        while q and visited < max_visit and len(tabs) < 16:
             c, d = q.popleft()
             visited += 1
-            if d > 6:
+            if d > 5:
                 continue
             try:
                 ct = c.ControlTypeName
@@ -226,6 +413,7 @@ def scan_editor_tabs(hwnd: int) -> list[dict[str, Any]]:
                         "is_draft": is_draft,
                         "_ctrl": c,
                     })
+                    continue
                 for ch in c.GetChildren():
                     q.append((ch, d + 1))
             except Exception:
@@ -236,7 +424,7 @@ def scan_editor_tabs(hwnd: int) -> list[dict[str, Any]]:
 
 
 def _click_new_tab(hwnd: int) -> bool:
-    """Open a new blank tab in multi-tab Notepad silently via UIA InvokePattern."""
+    """Open a new blank tab across multi-tab editors/browsers silently via UIA InvokePattern."""
     import uiautomation as auto
 
     try:
@@ -245,7 +433,7 @@ def _click_new_tab(hwnd: int) -> bool:
             return False
         q = deque([(root, 0)])
         visited = 0
-        while q and visited < 180:
+        while q and visited < 110:
             c, d = q.popleft()
             visited += 1
             if d > 6:
@@ -253,10 +441,10 @@ def _click_new_tab(hwnd: int) -> bool:
             try:
                 if c.ControlTypeName == "ButtonControl":
                     nm = (c.Name or "").strip().lower()
-                    if any(k in nm for k in ("添加新标签页", "新建标签页", "add new tab", "new tab")):
+                    if any(k in nm for k in ("添加新标签页", "新建标签页", "新建文件", "add new tab", "new tab", "new file")):
                         r = bg_driver.uia_act_control(c, action="click")
                         if r.get("ok"):
-                            time.sleep(0.28)
+                            time.sleep(0.24)
                             return True
                 for ch in c.GetChildren():
                     q.append((ch, d + 1))
@@ -270,7 +458,9 @@ def _click_new_tab(hwnd: int) -> bool:
 def read_editor_text(hwnd: int) -> dict[str, Any]:
     import uiautomation as auto
 
-    uia_ctrl, edit_hwnd = _find_editor_control(hwnd)
+    info = find_editable_control(hwnd)
+    uia_ctrl = info["uia_ctrl"]
+    edit_hwnd = int(info["edit_hwnd"] or 0)
     text = ""
     method = "none"
 
@@ -303,6 +493,16 @@ def read_editor_text(hwnd: int) -> dict[str, Any]:
         except Exception:
             pass
 
+    # Tier-0 fallback for live Word / WPS Writer via COM!
+    if method == "none" and info.get("is_word_com"):
+        try:
+            wr = native_bridge.office_word_action(action="read", max_chars=8000)
+            if wr.get("ok"):
+                text = str(wr.get("text") or "")
+                method = "tier0_word_com"
+        except Exception:
+            pass
+
     return {
         "ok": method != "none",
         "method": method,
@@ -310,6 +510,8 @@ def read_editor_text(hwnd: int) -> dict[str, Any]:
         "chars": len(text),
         "uia_ctrl": uia_ctrl,
         "edit_hwnd": edit_hwnd,
+        "input_rect": info.get("rect"),
+        "click_point": info.get("click_point"),
     }
 
 
