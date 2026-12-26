@@ -1,23 +1,27 @@
 ---
 name: desktop-control
 description: >
-  通过配套的 Windows 桌面操控 MCP 服务（desktop-control v3.5 Pro）实现无打扰、高审美的 Gemini 液态极光桌面自动化：
-  采用 Win32 Per-Pixel Alpha 渲染 140FPS Gemini 蓝紫粉青柔光呼吸边框（实时追踪目标窗口，绝不粗暴强置顶）与星辉虚拟光标，
-  办公软件优先走 UIA / PostMessage 后台无打扰通道；同时内置纯 Win32 SendInput 硬件扫描码、3D 相对视角、修饰键视口/滑块精调与像素直方图色彩探针，
+  通过配套的 Windows 桌面操控 MCP 服务（desktop-control v4.0 Ultra）实现无打扰、高审美的 Gemini 液态极光 2.0 桌面自动化：
+  采用 Win32 Per-Pixel Alpha 渲染 140FPS Gemini 蓝紫粉青柔光呼吸边框（实时追踪目标窗口、绝不粗暴强置顶）、目标锁定微光框、防遮挡灵动岛与星辉虚拟光标；
+  内置四级混合视觉定位（深层 UIA 精准点击 + Set-of-Mark 视觉编号标注 + Windows 原生离线 WinRT OCR + PrintWindow 穿透遮挡后台截图）、25ms 闪点归位防抢鼠标、同窗感知主人优先礼让守卫与智能变化等待；
+  同时内置纯 Win32 SendInput 硬件扫描码、3D 相对视角、修饰键视口/滑块精调与像素直方图色彩探针，
   支持操控常规桌面软件（记事本、微信、WPS、Excel、剪映、系统设置）、单机/沙盒游戏人物、3D 建模软件（Blender/CAD/Fusion 360/Unity）及摄影调色（Lightroom/Photoshop/DaVinci）。
   不要用于：普通网页浏览与 Web 应用操作（优先使用内置 browser 子代理）、纯文件/命令行可完成的任务（优先用 run_command）、带内核级反作弊的联机竞技网游。
 ---
 
-# Windows 桌面无打扰操控指南（Gemini 液态极光 v3）
+# Windows 桌面无打扰操控指南（Gemini 液态极光 v4.0 Ultra）
 
-本技能与全局 MCP 服务器 `desktop-control`（`server.py` + `overlay.py`，已注册于 `~/.gemini/config/mcp_config.json`）配套使用。
+本技能与全局 MCP 服务器 `desktop-control`（`server.py` + `overlay.py` + `vision_tools.py` + `_winrt_ocr.ps1` + `pro_input.py` + `typing_engine.py`，已注册于 `~/.gemini/config/mcp_config.json`）配套使用。
 
 ## 核心哲学：像隐形助手一样默默干活，绝不打扰用户
 
-1. **绝不抢真实鼠标**：
-   - 默认全部采用 **后台无打扰通道**：按钮点击优先用 `ui_invoke(name_keyword)`（UI Automation `InvokePattern` / `SelectionItemPattern`）或 `mouse_click(..., physical=False)`（Win32 `PostMessage`）；文字输入优先用 `type_text(..., physical=False)`（后台 `WM_CHAR` / `ValuePattern`）。
-   - 用户的物理鼠标完全自由，可以同时点击任何窗口或按钮；屏幕上只由精致的 **Gemini 星辉虚拟光标** 独立展示 AI 的操作轨迹与径向点击涟漪。
-   - 只有在极少数纯自绘、拒绝后台消息的软件里，才显式传 `physical=True` 兜底。
+1. **绝不抢真实鼠标（v4.0 Ultra 四级精准定位 + 25ms 闪点归位）**：
+   - **一级（Set-of-Mark 编号定位）**：优先调用 `annotated_screenshot()` 生成带谷歌风数字标牌 `[1..N]` 的穿透遮挡标注图，再用 `click_mark(id)` 100% 命中控件中心，彻底告别盲猜像素坐标。
+   - **二级（深层 UIA 静默触发）**：`ui_invoke(name_keyword)` 已升级原生 COM + 28 层深层 BFS，支持 Chrome / Edge / Electron 网页链接与侧边栏，优先走 UIA 后台触发；若控件拒绝静默调用，自动对精确中心点执行 **25ms 闪点归位（`_warp_click_restore`）**，真实鼠标瞬移归位绝不乱丢。
+   - **三级（离线 WinRT OCR 识字秒点）**：遇到剪映、PS、游戏菜单等无 UIA 树的纯自绘界面，直接用 `ocr_find(text)` / `ocr_click(text)` 调用 Windows 原生离线中英文 OCR 精准锁定文字包围盒并点击。
+   - **四级（穿透遮挡后台抓图 & 智能等待）**：用 `capture_window()`（Win32 `PrintWindow + PW_RENDERFULLCONTENT`）穿透上层遮挡窗口看清底层完整画面；用 `wait_for_change()` / `wait_for_text(keyword)` 替代盲目 `sleep`；用 `read_ui_text(scroll_pages=N)` 后台自动滚轮读完多屏长文，用 `select_text(x1,y1,x2,y2)` 划选复制并归位光标。
+   - **同窗感知主人优先礼让**：在 `action_sequence` 执行过程中，**仅当检测到主人正在操作同一个被绑定的目标窗口**时才礼让暂停 1.4 秒；主人在别的窗口照常工作时，AI 在后台全速运转绝不中断。
+   - **极光 2.0 视觉细节**：点击前在控件四周闪现 0.48s 蓝紫渐变四角锁定框（Target Lock Reticle）；鼠标滑近顶部灵动岛时灵动岛自动淡出避让（Anti-Occlusion），绝不遮挡浏览器标签页。
 2. **拟人打字与液态玻璃虚拟输入法（默认开启）**：
    - `type_text(text, human_like=True, task_type="auto", speed=1.0)` 会在目标输入光标附近浮现 **Gemini 液态玻璃虚拟输入法候选框**（逐键拼出拼音、实时刷新真实中文词库候选词、空格上屏高亮闪烁），**完全不干扰用户系统的真实输入法状态**。
    - 打字速度与节奏会自动根据 **任务性质**（`auto` 自动识别 `chat` 聊天 / `document` 文档 / `search` 搜索 / `form` 表单 / `code` 代码 / `fast` 极速）与 **文本字数** 动态平衡：短句自然舒缓有呼吸感，长文自动进入熟练连拼盲打模式并智能封顶总时长，不急躁也不拖沓。
