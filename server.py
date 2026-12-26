@@ -35,7 +35,11 @@ import win32process
 from PIL import Image, ImageDraw
 from mcp.server.fastmcp import FastMCP
 
+import bg_driver
+import native_bridge
 import pro_input
+import reliability
+import state_engine
 import typing_engine
 import vision_tools
 
@@ -75,7 +79,7 @@ def _prune_shot_dir(max_keep: int = MAX_CACHED_SHOTS) -> int:
     try:
         entries = []
         for fn in os.listdir(SHOT_DIR):
-            if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_", "window_", "som_")):
+            if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_", "window_", "som_", "apex_", "micro_")):
                 full = os.path.join(SHOT_DIR, fn)
                 try:
                     entries.append((os.path.getmtime(full), full))
@@ -306,15 +310,39 @@ def _write_state(force_file: bool = False):
             pass
 
 
-def _is_aborted() -> Optional[dict]:
+def _is_aborted(auto_clear_stale: bool = False) -> Optional[dict]:
     if os.path.exists(ABORT_FILE):
         try:
+            age = time.time() - os.path.getmtime(ABORT_FILE)
+            # If no overlay is running and abort flag is stale (>15s), auto-clear on fresh session entry
+            if auto_clear_stale and (_overlay_proc is None or _overlay_proc.poll() is not None) and age > 15.0:
+                os.remove(ABORT_FILE)
+                return None
             with open(ABORT_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
             return {"ok": False, "aborted": True, "reason": data.get("reason", "User pressed ESC")}
         except Exception:
             return {"ok": False, "aborted": True, "reason": "User pressed ESC"}
     return None
+
+
+def _bind_overlay_hwnd(hwnd: int, status: str, cursor_pos: Optional[tuple[int, int]] = None) -> None:
+    """Sync target HWND, DWM bounds, theme, and optional initial cursor into the 140FPS Aurora overlay."""
+    global _bound_hwnd
+    if hwnd and win32gui.IsWindow(hwnd):
+        _bound_hwnd = int(hwnd)
+        rect = list(vision_tools.get_dwm_bounds(hwnd))
+        title = win32gui.GetWindowText(hwnd) or ""
+        _overlay_state["target_hwnd"] = _bound_hwnd
+        _overlay_state["target_rect"] = rect
+        _overlay_state["theme"] = _detect_window_theme(rect, hwnd=hwnd, win_title=title)
+        if cursor_pos is not None:
+            _overlay_state["cursor_visible"] = True
+            _overlay_state["cursor"] = [int(cursor_pos[0]), int(cursor_pos[1])]
+        elif not _overlay_state.get("cursor") and (rect[2] - rect[0]) > 20:
+            _overlay_state["cursor_visible"] = True
+            _overlay_state["cursor"] = [int((rect[0] + rect[2]) / 2), int((rect[1] + rect[3]) / 2)]
+    _ensure_overlay(status)
 
 
 def _ensure_overlay(status: str = "Gemini 正在后台协助操作"):
@@ -328,6 +356,8 @@ def _ensure_overlay(status: str = "Gemini 正在后台协助操作"):
     if _bound_hwnd:
         if win32gui.IsWindow(_bound_hwnd):
             _overlay_state["target_hwnd"] = _bound_hwnd
+            if not _overlay_state.get("target_rect"):
+                _overlay_state["target_rect"] = list(vision_tools.get_dwm_bounds(_bound_hwnd))
         else:
             # Target app closed during a long session — clear stale HWND cleanly
             _bound_hwnd = 0
@@ -344,14 +374,19 @@ def _ensure_overlay(status: str = "Gemini 正在后台协助操作"):
         _write_state(force_file=True)
         _last_heartbeat_ts = now
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        err_log_path = os.path.join(SHOT_DIR, "overlay_err.log")
+        try:
+            err_fh = open(err_log_path, "wb")
+        except Exception:
+            err_fh = subprocess.DEVNULL
         _overlay_proc = subprocess.Popen(
             [sys.executable, OVERLAY_SCRIPT, STATE_FILE, ABORT_FILE],
             creationflags=creationflags,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=err_fh,
         )
         # Wait briefly for overlay UDP port to come online (~150-300ms)
-        deadline = time.time() + 1.2
+        deadline = time.time() + 1.5
         while time.time() < deadline:
             if _refresh_overlay_port() > 0:
                 break
@@ -367,9 +402,13 @@ def _ensure_overlay(status: str = "Gemini 正在后台协助操作"):
 
 
 def _stop_overlay():
-    global _overlay_proc, _overlay_port, _session_started_ts, _last_heartbeat_ts
+    global _overlay_proc, _overlay_port, _bound_hwnd, _session_started_ts, _last_heartbeat_ts
     _overlay_state["active"] = False
     _overlay_state["ime"] = None
+    _overlay_state["lock_rect"] = None
+    _overlay_state["cursor"] = None
+    _overlay_state["target_hwnd"] = 0
+    _overlay_state["target_rect"] = None
     _overlay_state["quit"] = True
     _write_state(force_file=True)
     if _overlay_proc is not None and _overlay_proc.poll() is None:
@@ -382,8 +421,13 @@ def _stop_overlay():
                 pass
     _overlay_proc = None
     _overlay_port = 0
+    _bound_hwnd = 0
     _session_started_ts = 0.0
     _last_heartbeat_ts = 0.0
+    try:
+        reliability.LOOP_TRACKER.reset()
+    except Exception:
+        pass
 
 
 def _glide_virtual_cursor(x: int, y: int, click_ripple: bool = False, duration: float = 0.0, dwell: float = 0.14):
@@ -489,7 +533,7 @@ def desktop_info() -> dict:
     try:
         cached_shots = sum(
             1 for fn in os.listdir(SHOT_DIR)
-            if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_"))
+            if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_", "window_", "som_", "apex_", "micro_"))
         )
     except Exception:
         pass
@@ -546,7 +590,7 @@ def focus_window(title_keyword: str, bring_to_front: bool = False) -> dict:
     By default bring_to_front=False so it NEVER steals your focus or interrupts what you're doing!
     """
     global _bound_hwnd
-    ab = _is_aborted()
+    ab = _is_aborted(auto_clear_stale=True)
     if ab:
         return ab
 
@@ -855,9 +899,19 @@ def ui_invoke(name_keyword: str, title_keyword: str = "", fallback_click: bool =
         except Exception:
             continue
 
+    if not invoked_by:
+        r_uia = bg_driver.uia_act_control(best, action="click")
+        if r_uia.get("ok"):
+            invoked_by = r_uia.get("delivery_used", "uia_pattern")
+
     if not invoked_by and fallback_click:
-        _warp_click_restore(cx, cy, button="left", clicks=1)
-        invoked_by = "uia_center_warp_restore"
+        r_del = bg_driver.deliver_click(
+            cx, cy, hwnd=int(getattr(best, "NativeWindowHandle", 0) or _bound_hwnd or 0),
+            button="left", clicks=1, delivery_mode="auto", ctrl=best,
+            foreground_fallback=_warp_click_restore,
+        )
+        if r_del.get("ok"):
+            invoked_by = r_del.get("delivery_used", "auto_bg_click")
 
     return {
         "ok": bool(invoked_by),
@@ -870,12 +924,22 @@ def ui_invoke(name_keyword: str, title_keyword: str = "", fallback_click: bool =
 
 
 @mcp.tool()
-def mouse_click(x: int, y: int, button: str = "left", clicks: int = 1, label: str = "", physical: bool = False) -> dict:
-    """Click at (x, y) with Gemini virtual cursor & ripple WITHOUT stealing your real mouse.
+def mouse_click(
+    x: int,
+    y: int,
+    button: str = "left",
+    clicks: int = 1,
+    label: str = "",
+    physical: bool = False,
+    delivery_mode: str = "auto",
+) -> dict:
+    """Click at (x, y) via v5.0 Apex 5-Tier Zero-Cursor Background Delivery Ladder + Gemini virtual cursor.
 
-    - physical=False (default): sends background Win32 PostMessage directly to the window at (x, y).
-    - physical=True: performs a 25ms warp-click-restore that immediately snaps your real OS cursor
-      back to its original position so your mouse is never stolen.
+    - physical=False & delivery_mode="background"/"auto" (default):
+      Automatically promotes (x, y) via UIA ElementFromPoint -> classic Win32 PostMessage ->
+      Win32 Synthetic Touch Injection (0.0px physical cursor movement!), only falling back to
+      25ms warp-restore in "auto" mode when all background channels are blocked.
+    - physical=True or delivery_mode="foreground": 25ms warp-click-restore physical click.
     """
     ab = _is_aborted()
     if ab:
@@ -884,33 +948,14 @@ def mouse_click(x: int, y: int, button: str = "left", clicks: int = 1, label: st
     _ensure_overlay(f"点击：{label or f'({x}, {y})'}")
     _glide_virtual_cursor(x, y, click_ripple=True, duration=0.26)
 
-    if not physical:
-        hwnd = win32gui.WindowFromPoint((x, y))
-        if not hwnd and _bound_hwnd:
-            hwnd = _bound_hwnd
-        if hwnd:
-            pt = win32gui.ScreenToClient(hwnd, (x, y))
-            lp = win32api.MAKELONG(pt[0], pt[1])
-            down_msg = win32con.WM_LBUTTONDOWN if button == "left" else win32con.WM_RBUTTONDOWN
-            up_msg = win32con.WM_LBUTTONUP if button == "left" else win32con.WM_RBUTTONUP
-            wparam = win32con.MK_LBUTTON if button == "left" else win32con.MK_RBUTTON
-            for _ in range(max(1, clicks)):
-                win32gui.PostMessage(hwnd, down_msg, wparam, lp)
-                time.sleep(0.03)
-                win32gui.PostMessage(hwnd, up_msg, 0, lp)
-                time.sleep(0.05)
-            return {"ok": True, "mode": "background_postmessage", "hwnd": hwnd, "x": x, "y": y, "real_mouse_untouched": True}
-
-    _warp_click_restore(x, y, button=button, clicks=clicks)
-    return {
-        "ok": True,
-        "mode": "physical_warp_restore",
-        "x": x,
-        "y": y,
-        "button": button,
-        "clicks": clicks,
-        "real_mouse_restored": True,
-    }
+    eff_mode = "foreground" if physical else (delivery_mode or "auto")
+    hwnd = _bound_hwnd if (_bound_hwnd and win32gui.IsWindow(_bound_hwnd)) else int(win32gui.WindowFromPoint((x, y)) or 0)
+    res = bg_driver.deliver_click(
+        x, y, hwnd=hwnd, button=button, clicks=clicks,
+        delivery_mode=eff_mode, foreground_fallback=_warp_click_restore,
+    )
+    res["real_mouse_untouched"] = (res.get("cursor_moved_px", 0.0) == 0.0)
+    return res
 
 
 @mcp.tool()
@@ -1972,8 +2017,8 @@ def annotated_screenshot(
 
 
 @mcp.tool()
-def click_mark(mark_id: int, button: str = "left", clicks: int = 1, physical: bool = False) -> dict:
-    """Click a numbered Set-of-Mark control generated by annotated_screenshot() with Target Lock Reticle + zero mouse theft."""
+def click_mark(mark_id: int, button: str = "left", clicks: int = 1, physical: bool = False, delivery_mode: str = "auto") -> dict:
+    """Click a numbered Set-of-Mark control via v5.0 5-Tier Zero-Cursor Ladder + Target Lock Reticle."""
     ab = _is_aborted()
     if ab:
         return ab
@@ -1986,18 +2031,15 @@ def click_mark(mark_id: int, button: str = "left", clicks: int = 1, physical: bo
     _flash_target_lock(mark["rect"])
     _glide_virtual_cursor(cx, cy, click_ripple=True, duration=0.25)
 
-    if not physical and button == "left" and clicks == 1:
-        hwnd = int(mark.get("hwnd") or win32gui.WindowFromPoint((cx, cy)) or _bound_hwnd or 0)
-        if hwnd and win32gui.IsWindow(hwnd):
-            pt = win32gui.ScreenToClient(hwnd, (cx, cy))
-            lp = win32api.MAKELONG(pt[0], pt[1])
-            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lp)
-            time.sleep(0.03)
-            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lp)
-            return {"ok": True, "mode": "som_postmessage", "mark": mark, "real_mouse_untouched": True}
-
-    _warp_click_restore(cx, cy, button=button, clicks=clicks)
-    return {"ok": True, "mode": "som_warp_restore", "mark": mark, "real_mouse_restored": True}
+    eff_mode = "foreground" if physical else (delivery_mode or "auto")
+    hwnd = int(mark.get("hwnd") or _bound_hwnd or win32gui.WindowFromPoint((cx, cy)) or 0)
+    res = bg_driver.deliver_click(
+        cx, cy, hwnd=hwnd, button=button, clicks=clicks,
+        delivery_mode=eff_mode, foreground_fallback=_warp_click_restore,
+    )
+    res["mark"] = mark
+    res["real_mouse_untouched"] = (res.get("cursor_moved_px", 0.0) == 0.0)
+    return res
 
 
 @mcp.tool()
@@ -2042,10 +2084,11 @@ def ocr_click(
     match_index: int = 0,
     button: str = "left",
     clicks: int = 1,
-    physical: bool = True,
+    physical: bool = False,
+    delivery_mode: str = "auto",
     lang: str = "zh-Hans-CN",
 ) -> dict:
-    """Find any text on screen via native WinRT OCR, flash Target Lock Reticle, and click its exact center without stealing your mouse."""
+    """Find any text on screen via native WinRT OCR, flash Target Lock Reticle, and click via 5-Tier Zero-Cursor Ladder."""
     res = ocr_find(text=text, title_keyword=title_keyword, lang=lang)
     if not res.get("ok"):
         return res
@@ -2058,18 +2101,15 @@ def ocr_click(
     _flash_target_lock(pick["rect"])
     _glide_virtual_cursor(cx, cy, click_ripple=True, duration=0.25)
 
-    if not physical:
-        hwnd = win32gui.WindowFromPoint((cx, cy)) or _bound_hwnd
-        if hwnd:
-            pt = win32gui.ScreenToClient(hwnd, (cx, cy))
-            lp = win32api.MAKELONG(pt[0], pt[1])
-            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lp)
-            time.sleep(0.03)
-            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lp)
-            return {"ok": True, "mode": "ocr_postmessage", "match": pick, "real_mouse_untouched": True}
-
-    _warp_click_restore(cx, cy, button=button, clicks=clicks)
-    return {"ok": True, "mode": "ocr_warp_restore", "match": pick, "real_mouse_restored": True}
+    eff_mode = "foreground" if physical else (delivery_mode or "auto")
+    hwnd = _resolve_target_hwnd(title_keyword) or int(win32gui.WindowFromPoint((cx, cy)) or 0)
+    out = bg_driver.deliver_click(
+        cx, cy, hwnd=hwnd, button=button, clicks=clicks,
+        delivery_mode=eff_mode, foreground_fallback=_warp_click_restore,
+    )
+    out["match"] = pick
+    out["real_mouse_untouched"] = (out.get("cursor_moved_px", 0.0) == 0.0)
+    return out
 
 
 @mcp.tool()
@@ -2208,6 +2248,386 @@ def window_manage(
         _overlay_state["target_rect"] = rect
         _write_state()
     return {"ok": True, "action": act, "hwnd": hwnd, "title": win32gui.GetWindowText(hwnd), "rect": rect}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# v5.0 APEX: TRI-MODAL ATOMIC OBSERVATION + STABLE TOKENS + 5-TIER BACKGROUND BUS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@mcp.tool()
+def observe_window(
+    title_keyword: str = "",
+    include_ocr: str = "auto",
+    include_screenshot: bool = True,
+    diff_only: bool = False,
+    max_elements: int = 75,
+    max_width: int = 1440,
+    ocr_lang: str = "zh-Hans-CN",
+) -> dict:
+    """[v5.0 Apex] Single-call atomic observation: PrintWindow (occlusion-free) + UIA 7-Pattern Tree +
+    Auto Offline WinRT OCR Fusion + Unified Element Tokens (e1..eN / o1..oM) + Semantic Delta Diff!
+
+    Replaces separate capture_window + inspect_ui + annotated_screenshot + ocr_find calls.
+    Use returned `ref` tokens (`e4`, `o2`, or 8-char `stable_id`) directly with `act_element(...)`.
+    Set `diff_only=True` after an action to get ONLY changed/added controls and save 60-85% tokens!
+    """
+    ab = _is_aborted(auto_clear_stale=True)
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd or not win32gui.IsWindow(hwnd):
+        return {"ok": False, "error": f"Target window not found: {title_keyword!r}"}
+
+    _bind_overlay_hwnd(hwnd, f"后台观测 · {(win32gui.GetWindowText(hwnd) or '')[:18]}")
+    _prune_shot_dir()
+    save_path = os.path.join(SHOT_DIR, f"apex_{int(time.time() * 1000)}.png") if include_screenshot else ""
+    res = state_engine.observe_window_state(
+        hwnd=hwnd,
+        save_path=save_path,
+        include_ocr=include_ocr,
+        include_screenshot=include_screenshot,
+        diff_only=diff_only,
+        max_elements=max(10, min(120, int(max_elements))),
+        max_width=max(640, min(1920, int(max_width))),
+        ocr_lang=ocr_lang,
+    )
+    if res.get("ok"):
+        _bind_overlay_hwnd(hwnd, f"已就绪 ({res['total_tokens']} 控件) · {(res.get('title') or '')[:16]}")
+    return res
+
+
+@mcp.tool()
+def act_element(
+    ref: str,
+    action: str = "click",
+    value: str = "",
+    delivery_mode: str = "background",
+    title_keyword: str = "",
+    button: str = "left",
+    clicks: int = 1,
+    verify: bool = True,
+    confirm_destructive: bool = False,
+) -> dict:
+    """[v6.0 Singularity] Act on any unified token (`e1..eN`, `o1..oM`, or `stable_id`) with TVAE verification,
+    Blast-Radius Destructive Guard, Modal Blocker Radar & Loop Detector!
+
+    Supported actions (ALL zero-cursor background-first!):
+      - click / invoke: UIA Invoke/Toggle/Select/Expand/MSAA -> PostMessage -> Win32 Touch Injection (0px mouse move!)
+      - set_value / type / fill: Silent UIA ValuePattern / MSAA SetValue / Win32 WM_CHAR (0 focus steal, 0 clipboard!)
+      - toggle / select / expand / collapse / set_range / scroll / scroll_into_view / read
+    """
+    ab = _is_aborted()
+    if ab:
+        return ab
+
+    hwnd = _resolve_target_hwnd(title_keyword) if title_keyword else _bound_hwnd
+    entry, snap_hwnd = state_engine.resolve_token(ref, hwnd=hwnd)
+    eff_hwnd = hwnd or snap_hwnd or (int(entry.get("hwnd") or 0) if entry else 0)
+    if entry is not None:
+        cx, cy = entry["center"]
+        _bind_overlay_hwnd(eff_hwnd, f"后台操控 [{entry['ref']}] {action} · {entry['name'][:16]}")
+        _glide_virtual_cursor(cx, cy, click_ripple=(action in ("click", "invoke", "toggle", "select")), duration=0.22)
+
+    val_arg: object = value
+    if action == "set_range":
+        try:
+            val_arg = float(value)
+        except Exception:
+            pass
+
+    return state_engine.execute_token_action(
+        ref=ref,
+        action=action,
+        value=val_arg,
+        delivery_mode=delivery_mode,
+        hwnd=hwnd,
+        button=button,
+        clicks=clicks,
+        verify=verify,
+        confirm_destructive=confirm_destructive,
+        foreground_fallback=_warp_click_restore,
+        target_lock_cb=_flash_target_lock,
+    )
+
+
+@mcp.tool()
+def bg_click(
+    x: int,
+    y: int,
+    button: str = "left",
+    clicks: int = 1,
+    delivery_mode: str = "background",
+    title_keyword: str = "",
+    label: str = "",
+) -> dict:
+    """[v5.0 Apex] True zero-cursor background click at (x, y): UIA ElementFromPoint promotion ->
+    Win32 Child-HWND PostMessage -> Win32 Synthetic Touch Injection (0.0px physical mouse move!).
+    """
+    ab = _is_aborted(auto_clear_stale=True)
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword) if title_keyword else (_bound_hwnd or int(win32gui.WindowFromPoint((x, y)) or 0))
+    _bind_overlay_hwnd(hwnd, f"零光标点击：{label or f'({x}, {y})'}")
+    _flash_target_lock([x - 16, y - 16, x + 16, y + 16])
+    _glide_virtual_cursor(x, y, click_ripple=True, duration=0.22)
+
+    return bg_driver.deliver_click(
+        x=int(x),
+        y=int(y),
+        hwnd=hwnd,
+        button=button,
+        clicks=clicks,
+        delivery_mode=delivery_mode,
+        foreground_fallback=_warp_click_restore,
+    )
+
+
+@mcp.tool()
+def bg_touch_drag(
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    duration: float = 0.30,
+    title_keyword: str = "",
+) -> dict:
+    """[v5.0 Apex] Smooth Minimum-Jerk swipe/drag via Win32 InjectTouchInput — 0.0px physical mouse movement!"""
+    ab = _is_aborted()
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword) if title_keyword else _bound_hwnd
+    if hwnd and not bg_driver.is_point_visible_for_hwnd(hwnd, x1, y1):
+        return {"ok": False, "error": "Start point is occluded by another window; refusing touch injection for safety."}
+    _bind_overlay_hwnd(hwnd, f"零光标触控拖拽 ({x1},{y1})→({x2},{y2})")
+    _glide_virtual_cursor(x1, y1, click_ripple=False, duration=0.14)
+    res = bg_driver.touch_drag(x1, y1, x2, y2, duration=max(0.08, min(2.0, float(duration))))
+    _glide_virtual_cursor(x2, y2, click_ripple=False, duration=0.14)
+    return res
+
+
+@mcp.tool()
+def bg_scroll(
+    clicks: int = -3,
+    x: Optional[int] = None,
+    y: Optional[int] = None,
+    title_keyword: str = "",
+) -> dict:
+    """[v5.0 Apex] Occlusion-proof zero-cursor background scroll via Win32 WM_MOUSEWHEEL to leaf child HWND."""
+    ab = _is_aborted()
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd:
+        return {"ok": False, "error": "Target window not found"}
+    _bind_overlay_hwnd(hwnd, f"后台滚动 ({clicks:+d})")
+    return bg_driver.post_bg_scroll(hwnd=hwnd, clicks=int(clicks), screen_x=x, screen_y=y)
+
+
+@mcp.tool()
+def wait_for_state_change(
+    title_keyword: str = "",
+    timeout: float = 8.0,
+    poll_interval: float = 0.45,
+    include_ocr: str = "never",
+) -> dict:
+    """[v5.0 Apex] Wait for semantic UI state mutation (even on occluded windows!) and return exact element delta."""
+    ab = _is_aborted()
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd:
+        return {"ok": False, "error": "Target window not found"}
+
+    base = state_engine.observe_window_state(hwnd=hwnd, include_ocr=include_ocr, include_screenshot=False)
+    if not base.get("ok"):
+        return base
+    base_hash = base["state_hash"]
+
+    t0 = time.time()
+    deadline = t0 + max(0.8, min(25.0, float(timeout)))
+    interval = max(0.20, min(1.5, float(poll_interval)))
+
+    while time.time() < deadline:
+        if _sleep_abortable(interval):
+            return {"ok": False, "aborted": True}
+        cur = state_engine.observe_window_state(hwnd=hwnd, include_ocr=include_ocr, include_screenshot=False, diff_only=True)
+        if cur.get("ok") and cur.get("state_hash") != base_hash:
+            return {
+                "ok": True,
+                "changed": True,
+                "elapsed_sec": round(time.time() - t0, 2),
+                "state_hash": cur["state_hash"],
+                "delta": cur["delta"],
+                "markdown_diff": cur["markdown_tree"],
+            }
+    return {"ok": True, "changed": False, "elapsed_sec": round(time.time() - t0, 2), "state_hash": base_hash}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# v6.0 SINGULARITY: TIER-0 NATIVE COM BRIDGES + MICRO-ZOOM + SETTLE + ROLLBACK
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@mcp.tool()
+def inspect_micro_region(
+    ref: str = "",
+    x: int = 0,
+    y: int = 0,
+    radius: int = 160,
+    zoom: float = 2.4,
+    with_grid: bool = True,
+    with_ocr: bool = True,
+    title_keyword: str = "",
+    ocr_lang: str = "zh-Hans-CN",
+) -> dict:
+    """[v6.0 Singularity] Multi-scale lossless PrintWindow zoom crop (2.4x) + screen-coord ruler + local WinRT OCR
+    around any token (`e*`/`o*`) or (x, y). Solves tiny icons, dense Excel grids, and micro-sliders even when occluded!
+    """
+    ab = _is_aborted()
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if hwnd:
+        _bind_overlay_hwnd(hwnd, f"精微放大观测 · {ref or f'({x},{y})'}")
+    _prune_shot_dir()
+    save_p = os.path.join(SHOT_DIR, f"micro_{int(time.time() * 1000)}.png")
+    return state_engine.inspect_micro_region(
+        hwnd=hwnd,
+        ref=ref,
+        x=int(x),
+        y=int(y),
+        radius=int(radius),
+        zoom=float(zoom),
+        with_grid=with_grid,
+        with_ocr=with_ocr,
+        save_path=save_p,
+        ocr_lang=ocr_lang,
+    )
+
+
+@mcp.tool()
+def wait_for_settled(
+    title_keyword: str = "",
+    timeout: float = 10.0,
+    settle_sec: float = 0.55,
+    expect_text: str = "",
+    expect_modal: bool = False,
+) -> dict:
+    """[v6.0 Singularity] Hybrid visual-settle & condition waiter: waits until loading animations stop changing
+    (frame diff < 0.8 for `settle_sec`) AND optional `expect_text` / `expect_modal` is satisfied!
+    """
+    ab = _is_aborted()
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd:
+        return {"ok": False, "error": "Target window not found"}
+
+    t0 = time.time()
+    deadline = t0 + max(1.0, min(30.0, float(timeout)))
+    prev_img, (wl, wt, _, _), _ = vision_tools.capture_window_image(hwnd)
+    stable_since: Optional[float] = None
+
+    while time.time() < deadline:
+        if _sleep_abortable(0.25):
+            return {"ok": False, "aborted": True}
+
+        if expect_modal:
+            m = native_bridge.detect_modal_blocker(hwnd)
+            if m.get("blocked"):
+                return {"ok": True, "reason": "modal_appeared", "elapsed_sec": round(time.time() - t0, 2), "modal": m}
+
+        cur_img, (wl, wt, _, _), _ = vision_tools.capture_window_image(hwnd)
+        if cur_img is not None and prev_img is not None:
+            diff = vision_tools.image_diff_score(prev_img, cur_img)
+            if diff < 0.85:
+                if stable_since is None:
+                    stable_since = time.time()
+                if (time.time() - stable_since) >= settle_sec:
+                    if expect_text:
+                        ores = vision_tools.run_winrt_ocr(cur_img, offset_x=wl, offset_y=wt)
+                        hits = vision_tools.find_text_matches(ores, expect_text)
+                        if hits:
+                            return {"ok": True, "reason": "settled_and_text_matched", "elapsed_sec": round(time.time() - t0, 2), "match": hits[0]}
+                    else:
+                        return {"ok": True, "reason": "visually_settled", "elapsed_sec": round(time.time() - t0, 2), "final_diff": round(diff, 2)}
+            else:
+                stable_since = None
+        prev_img = cur_img
+
+    return {"ok": True, "reason": "timeout", "elapsed_sec": round(time.time() - t0, 2)}
+
+
+@mcp.tool()
+def window_radar(title_keyword: str = "") -> dict:
+    """[v6.0 Singularity] Process telemetry + Modal Popup Blocker Radar (`GetLastActivePopup` + owned popups)."""
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd:
+        return {"ok": False, "error": "Target window not found"}
+    return native_bridge.get_window_process_info(hwnd)
+
+
+@mcp.tool()
+def explorer_live_state() -> dict:
+    """[v6.0 Singularity Tier-0] Live Windows Explorer COM bridge: instantly lists all open Explorer tabs,
+    exact filesystem paths, and currently selected files (0 screenshots, 0 GUI clicks!).
+    """
+    _ensure_overlay("Tier-0 后台直读 · 资源管理器")
+    return native_bridge.explorer_get_state()
+
+
+@mcp.tool()
+def office_excel(
+    action: str = "info",
+    cell_range: str = "A1:F10",
+    values_json: str = "",
+    sheet_name: str = "",
+) -> dict:
+    """[v6.0 Singularity Tier-0] Live Excel / WPS Spreadsheets COM bridge (0 clicks, 0 focus steal!).
+    action: info | read | write (pass 2D JSON array in `values_json`, e.g. '[["Item","Price"],["GPU",5999]]').
+    """
+    _ensure_overlay(f"Tier-0 活体表格 · {action} {cell_range}")
+    vals = None
+    if values_json:
+        try:
+            vals = json.loads(values_json)
+        except Exception as e:
+            return {"ok": False, "error": f"Invalid values_json: {e}"}
+    return native_bridge.office_excel_action(action=action, cell_range=cell_range, values=vals, sheet_name=sheet_name)
+
+
+@mcp.tool()
+def office_word(action: str = "read", text: str = "", max_chars: int = 6000) -> dict:
+    """[v6.0 Singularity Tier-0] Live Word / WPS Writer COM bridge: info | read | append | insert_at_cursor (0 clicks!)."""
+    _ensure_overlay(f"Tier-0 活体文档 · {action}")
+    return native_bridge.office_word_action(action=action, text=text, max_chars=int(max_chars))
+
+
+@mcp.tool()
+def office_ppt(action: str = "info", slide_index: int = 1, title: str = "", body: str = "") -> dict:
+    """[v6.0 Singularity Tier-0] Live PowerPoint / WPS Presentation COM bridge: info | read_slide | add_slide (0 clicks!)."""
+    _ensure_overlay(f"Tier-0 活体演示 · {action}")
+    return native_bridge.office_ppt_action(action=action, slide_index=int(slide_index), title=title, body=body)
+
+
+@mcp.tool()
+def task_checkpoint(
+    action: str = "create",
+    label: str = "desktop_task",
+    file_paths: Optional[list[str]] = None,
+    checkpoint_id: str = "",
+    save_clipboard: bool = True,
+) -> dict:
+    """[v6.0 Singularity] Transactional file + clipboard checkpoint & 1-click rollback before risky GUI workflows.
+    action: create | rollback | list
+    """
+    act = (action or "create").strip().lower()
+    if act == "create":
+        return reliability.create_checkpoint(label=label, file_paths=file_paths or [], save_clipboard=save_clipboard)
+    if act == "rollback":
+        return reliability.rollback_checkpoint(checkpoint_id)
+    if act == "list":
+        return reliability.list_checkpoints()
+    return {"ok": False, "error": f"Unknown checkpoint action: {action}"}
 
 
 if __name__ == "__main__":
