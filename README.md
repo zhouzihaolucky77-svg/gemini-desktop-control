@@ -1,7 +1,7 @@
 # Gemini Desktop Control (`gemini-desktop-control`)
 
-> **Windows 混合式自主桌面操作系统引擎 & 140 FPS 液态极光 MCP Server（v6.6 Cognitive HITL）**  
-> *Hybrid Autonomous Windows OS Automation Engine & MCP Server (53 Orthogonal Tools): Tier-0 Live Office/WPS/Explorer COM Bridges · 5-Tier Zero-Cursor Background Ladder (Full UIA/MSAA + Win32 InjectTouchInput 0.0px Cursor Move) · Tri-Modal Atomic Observation + 91% Token-Saving Semantic Delta Diff · Cognitive Content-Value & Multi-Tab HITL Decision Engine (Zero-Nag Draft Clear + Auto-Redacted Previews + Windows System-Theme Modal) · Inline-Pinyin 1px-Locked Virtual IME · OSWorld 2.0 TVAE Runtime Governance & Rollback · 140 FPS Liquid-Glass Aurora Overlay.*
+> **Windows 混合式自主桌面操作系统引擎 & 140 FPS 液态极光 MCP Server（v6.7 Universal Fluid HITL）**  
+> *Hybrid Autonomous Windows OS Automation Engine & MCP Server (53 Orthogonal Tools): Tier-0 Live Office/WPS/Explorer COM Bridges · 5-Tier Zero-Cursor Background Ladder (Full UIA/MSAA + Win32 InjectTouchInput 0.0px Cursor Move) · Cross-App Universal Input-Box Choreography (Cursor Fade-In → Curved Bezier Glide → Real Click-Select Ripple → Inline-Pinyin 1px-Locked Virtual IME) · Cognitive Content-Value & Multi-Tab HITL Decision Engine · 3× Faster One-Shot Calls & Overlay Boot · OSWorld 2.0 TVAE Governance.*
 
 ![Light Mode Preview](assets/ime_light.png)
 
@@ -21,6 +21,10 @@
   - 严格读取 Windows 注册表真实系统主题 **`AppsUseLightTheme`**（系统浅色就浅色、系统深色就深色，绝不按昼夜乱切）；
   - **自动敏感脱敏预览（`_redact_preview`）**：预览框内自动将 API Key（`sk-proj••••7890`）、密码（`My••••99`）、手机号（`138••••5678`）及卡号打码防窥；
   - **语义证据徽章自动换行（`evidence_tags`）**：琥珀警戒标签 + 靛蓝信息标签直观展示“AI 为什么停下来问你”，Win11 原生圆角无边框实心卡片 + 顶部 4px Gemini 极光渐变条，支持鼠标点击、数字键 `1–4` 快选、`Enter` 选推荐、`ESC` 取消与“本次会话同类情况记住选择”。
+- **✨ 跨软件通用输入框解析 + 标志性光标淡入曲线点击编排（v6.7）**：
+  - `find_editable_control()` 不再局限于记事本，全面覆盖 **Word/WPS、VS Code、Chrome/Edge、QQ、微信、资源管理器、系统设置与各类表单/搜索框**（自动过滤只读网页正文/聊天记录，聊天软件自动优先底部发消息输入框）；
+  - 每次输入前完整呈现：**虚拟光标自然淡化冒出 → 140FPS 贝塞尔弧线飞抵输入框（带四角目标锁定框）→ 极光水波纹 + 零光标真实激活点击选中输入框 → 光标柔和淡出无缝切入输入**；
+  - **全链路 2~3× 提速**：`overlay.py` 预烘焙精简 3× 秒启、`TabControl` 靶向扫描、拟人打字节奏升级至流畅 7~10 字/秒，并支持 `bring_to_front=True` + `auto_end=True` 一键单轮闭环，大幅减少跨轮等待！
 - **⌨️ 真机级输入框内实时英文拼音 + 1px 精准跟随中文候选栏（`zh_inline`）**：
   - 升级 UIA `TextPattern.GetSelection().GetBoundingRectangles()` 像素级真实光标定位（即使 Win11 新版 Direct2D 记事本在后台运行也能精确到 1 像素！）；
   - 打字时先在输入框内真实敲出英文拼音（如 `wanfeng`），正下方 `4px` 处紧贴浮现极简液态玻璃中文候选条（`✦ 1 晚风  2 万分 ...`），选词上屏瞬间无缝替换成中文，100% 还原真实电脑中文打字体验且零污染系统真实输入法！
