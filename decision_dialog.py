@@ -572,8 +572,10 @@ def ask_user_decision(
             [sys.executable, os.path.abspath(__file__), "--dialog", req_p, resp_p],
             timeout=max(10, int(timeout_sec) + 12),
             creationflags=creation,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            close_fds=True,
         )
         if os.path.isfile(resp_p) and os.path.getsize(resp_p) > 0:
             with open(resp_p, "r", encoding="utf-8") as f:
