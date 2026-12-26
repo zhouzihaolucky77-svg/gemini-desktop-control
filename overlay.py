@@ -1215,31 +1215,8 @@ def run_overlay(state_file: str, abort_file: str):
             # 6. 140Hz Procedural 4-Strip Aurora Border (<0.6ms vs 62.9ms!)
             border_engine.render_into(surface.arr, phase, live_rect, target_hidden, curr_dirty)
 
-            # 7. Compact status whisper pill (with Anti-Occlusion mouse proximity fade + optional progress bar)
-            light_mode = (str(state.get("theme") or "light").lower() != "dark")
-            status_str = str(state.get("status") or "Gemini 正在后台协助操作")
-            prog_val = float(state.get("progress", -1.0))
-            pill_anchor = live_rect if (th and live_rect) else None
-            if not target_hidden:
-                pill_key = (status_str, frame_idx // pill_interval, tuple(pill_anchor) if pill_anchor else None, light_mode, round(prog_val, 2))
-                if pill_key != last_pill_key or pill_cache is None:
-                    pill_cache = build_pill_sprite(sw, phase, status_str, font_pill, pill_anchor, light_mode=light_mode, progress=prog_val)
-                    last_pill_key = pill_key
-                p_arr, px, py = pill_cache
-                if (frame_idx - pill_hover_check_frame) >= max(4, target_fps // 25):
-                    pill_hover_check_frame = frame_idx
-                    try:
-                        mx, my = win32api.GetCursorPos()
-                        ph_h, pw_w = p_arr.shape[:2]
-                        pill_near_mouse = (px - 28 <= mx <= px + pw_w + 28) and (py - 24 <= my <= py + ph_h + 24)
-                    except Exception:
-                        pill_near_mouse = False
-                tgt_pa = 0.16 if pill_near_mouse else 1.0
-                pill_alpha += (tgt_pa - pill_alpha) * min(1.0, dt * 10.0)
-                blit_over(surface.arr, p_arr, px, py, opacity=pill_alpha, dirty_list=curr_dirty)
-
-            # 7.5 Target Lock Reticle (0.45s futuristic corner-bracket lock on UIA/SoM/OCR targets)
-            if lock_rect is not None:
+            # 7. Target Lock Reticle (0.48s futuristic corner-bracket lock on UIA/SoM/OCR targets)
+            if lock_rect is not None and not target_hidden:
                 l_prog = (t_frame_start - lock_start) / 0.48
                 if 0.0 <= l_prog < 1.0:
                     ret_arr, rx, ry = build_reticle_sprite(lock_rect, phase, l_prog)
@@ -1248,7 +1225,7 @@ def run_overlay(state_file: str, abort_file: str):
                     lock_rect = None
 
             # 8. Radial click ripple
-            if ripple_pos is not None:
+            if ripple_pos is not None and not target_hidden:
                 r_prog = (t_frame_start - ripple_start) / 0.52
                 if 0.0 <= r_prog < 1.0:
                     rip_arr, rip_half = build_ripple_sprite(phase, r_prog)
@@ -1313,7 +1290,9 @@ def run_overlay(state_file: str, abort_file: str):
                         blit_over(surface.arr, c_spr, int(round(tx_tr)) - 12, int(round(ty_tr)) - 10, opacity=tr_op, dirty_list=curr_dirty)
                 blit_over(surface.arr, c_spr, int(round(cur_x)) - 12, int(round(cur_y)) - 10, opacity=cursor_alpha, dirty_list=curr_dirty)
 
-            # 11. Z-order occlusion: erase ONLY intersections with active dirty rects!
+            # 11. Z-order occlusion: clip ONLY window-bound visuals (border/reticle/IME/cursor) behind foreground apps!
+            # The Top Dynamic Island Status Pill is drawn AFTER this so background status NEVER vanishes!
+            fully_occluded = False
             if occluders and curr_dirty:
                 u_curr = _union_rects(curr_dirty)
                 if u_curr:
@@ -1323,6 +1302,32 @@ def run_overlay(state_file: str, abort_file: str):
                         ix2, iy2 = min(ux2, orr), min(uy2, ob)
                         if ix2 > ix1 and iy2 > iy1:
                             surface.arr[iy1:iy2, ix1:ix2] = 0
+                        if live_rect and ol <= live_rect[0] + 6 and ot <= live_rect[1] + 6 and orr >= live_rect[2] - 6 and ob >= live_rect[3] - 6:
+                            fully_occluded = True
+
+            # 12. Always-visible Dynamic Island Status Pill (drawn AFTER occlusion clipping + survives minimized/occluded background tasks!)
+            light_mode = (str(state.get("theme") or "light").lower() != "dark")
+            status_str = str(state.get("status") or "Gemini 正在后台协助操作")
+            if (target_hidden or fully_occluded) and "后台" not in status_str:
+                status_str = "后台运行 · " + status_str
+            prog_val = float(state.get("progress", -1.0))
+            pill_anchor = live_rect if (th and live_rect and not target_hidden and not fully_occluded) else None
+            pill_key = (status_str, frame_idx // pill_interval, tuple(pill_anchor) if pill_anchor else None, light_mode, round(prog_val, 2))
+            if pill_key != last_pill_key or pill_cache is None:
+                pill_cache = build_pill_sprite(sw, phase, status_str, font_pill, pill_anchor, light_mode=light_mode, progress=prog_val)
+                last_pill_key = pill_key
+            p_arr, px, py = pill_cache
+            if (frame_idx - pill_hover_check_frame) >= max(4, target_fps // 25):
+                pill_hover_check_frame = frame_idx
+                try:
+                    mx, my = win32api.GetCursorPos()
+                    ph_h, pw_w = p_arr.shape[:2]
+                    pill_near_mouse = (px - 28 <= mx <= px + pw_w + 28) and (py - 24 <= my <= py + ph_h + 24)
+                except Exception:
+                    pill_near_mouse = False
+            tgt_pa = 0.16 if pill_near_mouse else 1.0
+            pill_alpha += (tgt_pa - pill_alpha) * min(1.0, dt * 10.0)
+            blit_over(surface.arr, p_arr, px, py, opacity=pill_alpha, dirty_list=curr_dirty)
 
             # Present only the tight union of (prev_dirty + curr_dirty) via UpdateLayeredWindowIndirect!
             present_dirty = _union_rects(prev_dirty + curr_dirty)
