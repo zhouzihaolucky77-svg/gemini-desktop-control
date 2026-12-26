@@ -1,15 +1,31 @@
 # Gemini Desktop Control (`gemini-desktop-control`)
 
-> **Windows 混合式自主桌面操作系统引擎 & 140 FPS 液态极光 MCP Server（v6.0 Singularity）**  
-> *Hybrid Autonomous Windows OS Automation Engine & MCP Server (49 Orthogonal Tools): Tier-0 Live Office/WPS/Explorer COM Bridges · 5-Tier Zero-Cursor Background Ladder (Full UIA/MSAA + Win32 InjectTouchInput 0.0px Cursor Move) · Tri-Modal Atomic Observation + 91% Token-Saving Semantic Delta Diff · OSWorld 2.0 TVAE Runtime Governance & Rollback · 140 FPS Gemini Liquid-Glass Aurora Overlay.*
+> **Windows 混合式自主桌面操作系统引擎 & 140 FPS 液态极光 MCP Server（v6.5 Singularity HITL）**  
+> *Hybrid Autonomous Windows OS Automation Engine & MCP Server (53 Orthogonal Tools): Tier-0 Live Office/WPS/Explorer COM Bridges · 5-Tier Zero-Cursor Background Ladder (Full UIA/MSAA + Win32 InjectTouchInput 0.0px Cursor Move) · Tri-Modal Atomic Observation + 91% Token-Saving Semantic Delta Diff · Self-Correcting Smart Delete/Undo + Windows-System-Theme Minimalist HITL Decision Modal · OSWorld 2.0 TVAE Runtime Governance & Rollback · 140 FPS Liquid-Glass Aurora Overlay.*
 
 ![Light Mode Preview](assets/ime_light.png)
 
 ---
 
-## 🌌 v6.0 Singularity 史诗级架构跃迁 / What's New in v6.0 Singularity
+## 🌌 v6.5 Singularity HITL 史诗级架构跃迁 / What's New in v6.5
 
-全面打破“桌面自动化 = 更聪明地点鼠标”的传统认知茧房，融合并超越 **`cua-driver`（Computer-Use 2.0）** 与 **OSWorld 2.0 运行时治理范式**，从底层重构为**「六级混合执行金字塔 + 三模态原子融合感知 + TVAE 自愈治理内核」**：
+在 **v6.0 六级混合执行金字塔 + TVAE 自愈内核** 之上，v6.5 补齐了 2026 前沿 **人机协同（Human-in-the-Loop）自纠错与置信度决策交互闭环**：
+
+- **🧠 智能删除、AI 写入账本与自纠重写（`edit_engine.py` · `delete_text` / `correct_and_rewrite` / `undo_redo`）**：
+  - 支持 `clear_all`（后台 `UIA ValuePattern` / `EM_REPLACESEL` 零抢焦点清空）、`delete_last_ai_write`（**精准抹除 AI 刚写错的片段，不伤及主人前面写的正文**）、`replace`（局部精准替换）、`backspace` / `delete_forward` / `delete_line`；
+  - **删前自我思考**：自动读取现有内容并比对本会话 **AI 写入账本**——自己写错的属于低风险静默自纠，检测到主人原有的多行/未保存内容时自动评估风险，拒绝盲删！
+  - **100% 无损留底快照**：每次删除或替换前自动拍内存快照，随时一键 `undo_redo(action="restore_snapshot")` 无损还原，突破软件原生撤销步数限制。
+- **💎 跟随系统主题的极简决策弹窗（`decision_dialog.py` · `ask_user_decision`）**：
+  - 严格读取 Windows 注册表真实系统主题 **`AppsUseLightTheme`**（系统浅色就浅色、系统深色就深色，绝不按昼夜时间莫名其妙换色！）；
+  - Win11 原生圆角无边框极简卡片 + 顶部 4px Gemini 极光微光条，简洁说明哪一处出了问题/存在歧义、透明预览受影响内容摘要，并给出 2–4 个带「推荐」徽章的清晰选项卡片（支持鼠标点击、数字键 `1–4` 快选、`Enter` 选推荐、`ESC` 取消与“本次会话同类情况记住选择”防止审批疲劳）。
+
+- **⌨️ 真机级输入框内实时英文拼音 + 1px 精准跟随中文候选栏（`zh_inline`）**：
+  - 升级 UIA `TextPattern.GetSelection().GetBoundingRectangles()` 像素级真实光标定位（即使 Win11 新版 Direct2D 记事本在后台运行也能精确到 1 像素！）；
+  - 打字时先在输入框内真实敲出英文拼音（如 `wanfeng`），正下方 `4px` 处紧贴浮现极简液态玻璃中文候选条（`✦ 1 晚风  2 万分 ...`），选词上屏瞬间无缝替换成中文，100% 还原真实电脑中文打字体验且零污染系统真实输入法！
+
+---
+
+### 核心六级混合执行金字塔（v6.0–v6.5）
 
 ```mermaid
 flowchart TD
@@ -110,10 +126,11 @@ python server.py --selftest
 
 ---
 
-## 49 个正交 MCP 工具全景一览
+## 53 个正交 MCP 工具全景一览
 
 | 分类 | 工具名 | 核心能力 |
 | :--- | :--- | :--- |
+| **v6.5 智能删除与 HITL 决策** | `delete_text` / `undo_redo` / `correct_and_rewrite` / `ask_user_decision` | 删前自主风控 + AI 写入账本精准删错 + 无损快照恢复 + 严格跟随 Windows 系统主题的极简决策弹窗 |
 | **Tier-0 原生直通** | `explorer_live_state` / `office_excel` / `office_word` / `office_ppt` / `window_radar` | 活体资源管理器/Excel/WPS/Word/PPT COM 零点击读写 + 进程与模态弹窗阻塞雷达 |
 | **v5/v6 原子融合感知** | `observe_window` / `inspect_micro_region` / `wait_for_settled` / `wait_for_state_change` | `PrintWindow` + UIA + 离线 WinRT OCR 融合统一 Token (`e*/o*`)、91% 省流差分、2.4× 精微放大与稳态等待 |
 | **v5/v6 零光标后台执行** | `act_element` / `bg_click` / `bg_touch_drag` / `bg_scroll` | 五级零光标投递（含 `InjectTouchInput` 0.0px 移动）、TVAE 验真、防误点熔断与死循环检测 |
