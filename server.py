@@ -36,6 +36,8 @@ from PIL import Image, ImageDraw
 from mcp.server.fastmcp import FastMCP
 
 import bg_driver
+import decision_dialog
+import edit_engine
 import native_bridge
 import pro_input
 import reliability
@@ -207,8 +209,48 @@ class _GUITHREADINFO(ctypes.Structure):
     ]
 
 
-def _get_caret_screen_pos(hwnd: int, fallback_rect: tuple[int, int, int, int]) -> Optional[list[int]]:
-    """Try to query the real blinking text caret position in screen coordinates via GetGUIThreadInfo."""
+def _get_caret_screen_pos(
+    hwnd: int,
+    fallback_rect: tuple[int, int, int, int],
+    uia_tp: object = None,
+    back_chars: int = 0,
+) -> Optional[list[int]]:
+    """Query pixel-accurate text caret (left, bottom) in screen coords.
+    Priority 1: UIA TextPattern.GetSelection().GetBoundingRectangles() (works on Win11 Notepad/RichEdit/WPF even in background!).
+    Priority 2: Classic Win32 GetGUIThreadInfo().rcCaret.
+    """
+    fl, ft, fr, fb = fallback_rect
+    # Priority 1: UIA TextPattern (pixel-exact even when window is backgrounded!)
+    if uia_tp is not None:
+        try:
+            import uiautomation as auto
+            sels = uia_tp.GetSelection()
+            if sels:
+                rng = sels[0].Clone()
+                if back_chars > 0:
+                    try:
+                        rng.MoveEndpointByUnit(auto.TextPatternRangeEndpoint.Start, auto.TextUnit.Character, -int(back_chars))
+                    except Exception:
+                        pass
+                rects = rng.GetBoundingRectangles()
+                if rects:
+                    r0 = rects[0]
+                    sx, sy = int(r0.left), int(r0.bottom)
+                    if fl - 30 <= sx <= fr + 30 and ft - 30 <= sy <= fb + 30 and (r0.bottom - r0.top) >= 4:
+                        return [sx, sy]
+                # Empty selection rect fallback: check previous character's right edge
+                rng2 = sels[0].Clone()
+                if rng2.MoveEndpointByUnit(auto.TextPatternRangeEndpoint.Start, auto.TextUnit.Character, -1) != 0:
+                    rects2 = rng2.GetBoundingRectangles()
+                    if rects2:
+                        r1 = rects2[-1]
+                        sx, sy = int(r1.right), int(r1.bottom)
+                        if fl - 30 <= sx <= fr + 30 and ft - 30 <= sy <= fb + 30:
+                            return [sx, sy]
+        except Exception:
+            pass
+
+    # Priority 2: Classic Win32 GetGUIThreadInfo().rcCaret
     try:
         if not hwnd or not win32gui.IsWindow(hwnd):
             return None
@@ -223,7 +265,6 @@ def _get_caret_screen_pos(hwnd: int, fallback_rect: tuple[int, int, int, int]) -
         rc = info.rcCaret
         if ch and (rc.right - rc.left > 0 or rc.bottom - rc.top > 0):
             sx, sy = win32gui.ClientToScreen(ch, (rc.left, rc.bottom))
-            fl, ft, fr, fb = fallback_rect
             if fl - 30 <= sx <= fr + 30 and ft - 30 <= sy <= fb + 30:
                 return [int(sx), int(sy)]
     except Exception:
@@ -1216,12 +1257,36 @@ def type_text(
     profile = typing_engine.build_profile(text, resolved_task, speed=speed)
     _ensure_overlay(f"{profile.badge}（{len(text)} 字）" if human_like else f"输入文字（{len(text)} 字）")
 
-    # Resolve target edit_hwnd and delivery channel
+    # Resolve target edit_hwnd, UIA TextPattern (for pixel-exact caret!), and delivery channel
     edit_hwnd = 0
     uia_vp = None
+    uia_tp = None
     uia_base_val = ""
     delivery_mode = "physical_ime"
     target_rect = (320, 220, 1280, 760)
+
+    if hwnd and win32gui.IsWindow(hwnd):
+        try:
+            root = auto.ControlFromHandle(hwnd)
+            for ctrl in [root.DocumentControl(searchDepth=8), root.EditControl(searchDepth=8)]:
+                if ctrl.Exists(0.28):
+                    try:
+                        tp = ctrl.GetPattern(auto.PatternId.TextPattern)
+                        if tp is not None:
+                            uia_tp = tp
+                    except Exception:
+                        pass
+                    if not physical:
+                        try:
+                            vp = ctrl.GetValuePattern()
+                            if vp and not getattr(vp, "IsReadOnly", False):
+                                uia_vp = vp
+                                uia_base_val = vp.Value or ""
+                        except Exception:
+                            pass
+                    break
+        except Exception:
+            pass
 
     if not physical and hwnd and win32gui.IsWindow(hwnd):
         def find_edit_cb(ch, _):
@@ -1243,22 +1308,8 @@ def type_text(
 
         if edit_hwnd:
             delivery_mode = "background_wm_char"
-        else:
-            try:
-                root = auto.ControlFromHandle(hwnd)
-                for ctrl in [root.EditControl(searchDepth=6), root.DocumentControl(searchDepth=6)]:
-                    if ctrl.Exists(0.3):
-                        vp = ctrl.GetValuePattern()
-                        if vp and not getattr(vp, "IsReadOnly", False):
-                            uia_vp = vp
-                            try:
-                                uia_base_val = vp.Value or ""
-                            except Exception:
-                                uia_base_val = ""
-                            delivery_mode = "uia_value_pattern"
-                            break
-            except Exception:
-                pass
+        elif uia_vp is not None:
+            delivery_mode = "uia_value_pattern"
     elif hwnd and win32gui.IsWindow(hwnd):
         try:
             target_rect = win32gui.GetWindowRect(hwnd)
@@ -1271,9 +1322,9 @@ def type_text(
     # Glide Gemini virtual cursor smoothly along a curved arc to the entry point with a brief landing dwell,
     # then softly fade it out as typing starts so it never clutters the letters
     fl, ft, fr, fb = target_rect
-    anchor_x = int(fl + min(140, max(28, (fr - fl) * 0.16)))
-    anchor_y = int(ft + min(120, max(44, (fb - ft) * 0.22)))
-    live_caret = _get_caret_screen_pos(edit_hwnd or hwnd, target_rect)
+    anchor_x = int(fl + 26)
+    anchor_y = int(ft + 48)
+    live_caret = _get_caret_screen_pos(edit_hwnd or hwnd, target_rect, uia_tp=uia_tp)
     init_pos = live_caret or [anchor_x, anchor_y]
     _glide_virtual_cursor(init_pos[0], init_pos[1], click_ripple=True, duration=0.0, dwell=0.22)
 
@@ -1344,11 +1395,11 @@ def type_text(
     syn_row = 0
     max_cols = max(18, int((fr - fl - 80) / 15))
 
-    def current_ime_pos(settle: bool = False) -> list[int]:
+    def current_ime_pos(settle: bool = False, back_chars: int = 0) -> list[int]:
         nonlocal last_real_caret, had_live_caret_recently
         if settle:
-            time.sleep(0.022)
-        real_pos = _get_caret_screen_pos(edit_hwnd or hwnd, target_rect)
+            time.sleep(0.014)
+        real_pos = _get_caret_screen_pos(edit_hwnd or hwnd, target_rect, uia_tp=uia_tp, back_chars=back_chars)
         if real_pos and (real_pos[0] > 0 or real_pos[1] > 0):
             last_real_caret = real_pos
             had_live_caret_recently = True
@@ -1359,6 +1410,22 @@ def type_text(
         sx = min(fr - 40, anchor_x + syn_col * 13)
         sy = min(fb - 30, anchor_y + syn_row * 24)
         return [sx, sy]
+
+    use_inline_pinyin = (delivery_mode in ("background_wm_char", "uia_value_pattern"))
+    active_inline_py_len = 0
+
+    def erase_inline_pinyin(n_chars: int):
+        nonlocal active_inline_py_len
+        if n_chars <= 0:
+            return
+        if delivery_mode == "background_wm_char" and edit_hwnd:
+            for _ in range(n_chars):
+                win32gui.PostMessage(edit_hwnd, win32con.WM_KEYDOWN, win32con.VK_BACK, 0)
+                win32gui.PostMessage(edit_hwnd, win32con.WM_KEYUP, win32con.VK_BACK, 0)
+            time.sleep(0.015)
+        elif delivery_mode == "uia_value_pattern" and uia_vp is not None:
+            uia_vp.SetValue(uia_acc)
+        active_inline_py_len = 0
 
     def emit_chunk(chunk: str):
         nonlocal uia_acc, syn_col, syn_row, last_real_caret
@@ -1432,7 +1499,8 @@ def type_text(
             if kind == "zh":
                 en_preview_buf = ""
                 syls = typing_engine.phrase_syllables(val)
-                total_py = max(1, sum(len(s) for s in syls))
+                raw_py_full = "".join(syls)
+                total_py = max(1, len(raw_py_full))
                 step = profile.py_step
 
                 # Type pinyin letters smoothly with subtle human syllable-boundary micro-cadence
@@ -1442,12 +1510,33 @@ def type_text(
                     acc += len(s)
                     syl_bounds.add(acc)
 
+                # Anchor the candidate bar right under the start of the inline pinyin!
+                phrase_pos = current_ime_pos(settle=False)
                 typed_k = 0
+                prev_k = 0
+                ime_disp_mode = "zh_inline" if use_inline_pinyin else "zh"
+
                 while typed_k < total_py:
                     typed_k = min(total_py, typed_k + step)
+                    delta_py = raw_py_full[prev_k:typed_k]
+                    prev_k = typed_k
+
+                    # TRUE WINDOWS IME FEEL: type English pinyin letters directly into the input box!
+                    if use_inline_pinyin and delta_py:
+                        if delivery_mode == "background_wm_char":
+                            for ch_py in delta_py:
+                                _post_wm_char(edit_hwnd, ch_py)
+                            active_inline_py_len += len(delta_py)
+                        elif delivery_mode == "uia_value_pattern" and uia_vp is not None:
+                            uia_vp.SetValue(uia_acc + raw_py_full[:typed_k])
+                            active_inline_py_len = typed_k
+                        # Lock candidate bar EXACTLY below the first letter of this live inline pinyin!
+                        if active_inline_py_len == len(delta_py):
+                            phrase_pos = current_ime_pos(settle=True, back_chars=active_inline_py_len)
+
                     disp_py, cands = typing_engine.build_candidates(val, syls, typed_k)
                     prog = (done_chars + len(val) * (typed_k / total_py) * 0.85) / total_chars
-                    _set_ime("zh", disp_py, cands, pos, profile.badge, prog, selected=0, committed=False)
+                    _set_ime(ime_disp_mode, disp_py, cands, phrase_pos, profile.badge, prog, selected=0, committed=False)
                     dt_k = typing_engine.jitter(profile.key_dt)
                     if typed_k in syl_bounds:
                         dt_k += random.uniform(0.012, 0.026)
@@ -1458,17 +1547,22 @@ def type_text(
                 if _sleep_abortable(typing_engine.jitter(profile.commit_pause, 0.22)):
                     return {"ok": False, "aborted": True, "reason": "User pressed ESC", "typed_chars": done_chars}
 
-                # Commit highlight stays stationary under the word being committed (never slides with old pinyin!),
-                # then delivers the phrase cleanly; next word smoothly glides IME to the new caret!
+                # Highlight chosen Chinese candidate, cleanly replace inline English pinyin with Chinese phrase!
                 disp_py, cands = typing_engine.build_candidates(val, syls, total_py)
                 done_chars += len(val)
-                _set_ime("zh", disp_py, cands, pos, profile.badge, done_chars / total_chars, selected=0, committed=True)
-                emit_chunk(val)
+                _set_ime(ime_disp_mode, disp_py, cands, phrase_pos, profile.badge, done_chars / total_chars, selected=0, committed=True)
+                if use_inline_pinyin and active_inline_py_len > 0:
+                    if delivery_mode == "uia_value_pattern" and uia_vp is not None:
+                        active_inline_py_len = 0
+                        emit_chunk(val)
+                    else:
+                        erase_inline_pinyin(active_inline_py_len)
+                        emit_chunk(val)
+                else:
+                    emit_chunk(val)
 
                 if _sleep_abortable(typing_engine.jitter(profile.post_commit_pause, 0.20)):
                     return {"ok": False, "aborted": True, "reason": "User pressed ESC", "typed_chars": done_chars}
-                # Pre-fetch updated caret silently so next token starts from the exact new position
-                current_ime_pos(settle=True)
 
                 # Rare natural micro-thinking pause between phrases in chat/doc mode
                 if profile.think_prob > 0 and random.random() < profile.think_prob:
@@ -1523,6 +1617,12 @@ def type_text(
                 pyautogui.press("enter")
 
     finally:
+        # Clean up any uncommitted inline pinyin if aborted mid-word via ESC
+        if active_inline_py_len > 0:
+            try:
+                erase_inline_pinyin(active_inline_py_len)
+            except Exception:
+                pass
         # Let Virtual IME fade out gently (~150ms) without abruptly flashing the mouse cursor back in
         _clear_ime()
         if delivery_mode == "physical_ime" and old_clip is not None:
@@ -1531,6 +1631,12 @@ def type_text(
                 pyperclip.copy(old_clip)
             except Exception:
                 pass
+
+    if hwnd and text:
+        try:
+            edit_engine.record_ai_write(hwnd, text)
+        except Exception:
+            pass
 
     elapsed = round(max(0.01, time.time() - t_start), 2)
     return {
@@ -2335,7 +2441,7 @@ def act_element(
         except Exception:
             pass
 
-    return state_engine.execute_token_action(
+    res_act = state_engine.execute_token_action(
         ref=ref,
         action=action,
         value=val_arg,
@@ -2348,6 +2454,12 @@ def act_element(
         foreground_fallback=_warp_click_restore,
         target_lock_cb=_flash_target_lock,
     )
+    if res_act.get("ok") and action in ("set_value", "type", "fill") and value and eff_hwnd:
+        try:
+            edit_engine.record_ai_write(eff_hwnd, str(value))
+        except Exception:
+            pass
+    return res_act
 
 
 @mcp.tool()
@@ -2628,6 +2740,186 @@ def task_checkpoint(
     if act == "list":
         return reliability.list_checkpoints()
     return {"ok": False, "error": f"Unknown checkpoint action: {action}"}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# v6.5 SELF-CORRECTING EDITING, SMART DELETION & HITL MINIMALIST DECISION MODAL
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@mcp.tool()
+def delete_text(
+    mode: str = "clear_all",
+    count: int = 1,
+    target_text: str = "",
+    replacement: str = "",
+    title_keyword: str = "",
+    ask_if_uncertain: bool = True,
+    user_explicit_delete: bool = False,
+    physical: bool = False,
+) -> dict:
+    """[v6.5] Smart self-evaluating deletion & surgical text editing with auto pre-delete snapshot & HITL confirmation!
+
+    Modes:
+      - clear_all: wipe all text (silently via UIA ValuePattern / Win32 EM_REPLACESEL first, 0 cursor hijack!)
+      - delete_last_ai_write: surgically erase ONLY what AI just wrote wrong while preserving user's earlier text!
+      - replace: replace `target_text` with `replacement` without touching the rest of the document
+      - backspace / delete_forward: delete `count` exact characters
+      - delete_line: remove the last line
+
+    Self-thinking safety:
+      - Reads existing content & checks AI's own write ledger first.
+      - Always saves a lossless pre-delete snapshot (recoverable via `undo_redo("restore_snapshot")`).
+      - When existing non-AI content is detected and `ask_if_uncertain=True` (and `user_explicit_delete=False`),
+        automatically pops the minimalist Gemini Decision Modal so the user picks the best option!
+    """
+    ab = _is_aborted(auto_clear_stale=True)
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd:
+        return {"ok": False, "error": "Target window not found"}
+    _bind_overlay_hwnd(hwnd, f"智能删除检查 · {mode}")
+    return edit_engine.delete_editor_content(
+        hwnd=hwnd,
+        mode=mode,
+        count=int(count),
+        target_text=target_text,
+        replacement=replacement,
+        ask_if_uncertain=bool(ask_if_uncertain),
+        user_explicit_delete=bool(user_explicit_delete),
+        theme="system",
+        foreground_fallback_ok=bool(physical),
+    )
+
+
+@mcp.tool()
+def undo_redo(
+    action: str = "undo",
+    steps: int = 1,
+    title_keyword: str = "",
+    physical: bool = False,
+) -> dict:
+    """[v6.5] Undo/redo edits or restore the exact pre-delete lossless memory snapshot (`action='restore_snapshot'`)."""
+    ab = _is_aborted()
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd:
+        return {"ok": False, "error": "Target window not found"}
+    _bind_overlay_hwnd(hwnd, f"编辑撤销/恢复 · {action}")
+    return edit_engine.undo_or_restore(
+        hwnd=hwnd,
+        action=action,
+        steps=int(steps),
+        foreground_fallback_ok=bool(physical),
+    )
+
+
+@mcp.tool()
+def correct_and_rewrite(
+    new_text: str,
+    scope: str = "last_ai_write",
+    old_text: str = "",
+    title_keyword: str = "",
+    human_like: bool = True,
+    ask_if_uncertain: bool = True,
+    user_explicit_delete: bool = False,
+    press_enter: bool = False,
+    task_type: str = "auto",
+    speed: float = 1.0,
+) -> dict:
+    """[v6.5] One-stop self-correction loop: evaluate existing content (ask user via minimalist popup if uncertain)
+    -> snapshot backup -> delete mistaken span (`last_ai_write` | `all` | `replace`) -> rewrite with Liquid-Glass Virtual IME!
+    """
+    ab = _is_aborted(auto_clear_stale=True)
+    if ab:
+        return ab
+    hwnd = _resolve_target_hwnd(title_keyword)
+    if not hwnd:
+        return {"ok": False, "error": "Target window not found"}
+    _bind_overlay_hwnd(hwnd, f"自纠重写 · {scope}")
+
+    sc = (scope or "last_ai_write").strip().lower()
+    if sc == "replace" and old_text:
+        d_res = edit_engine.delete_editor_content(
+            hwnd=hwnd,
+            mode="replace",
+            target_text=old_text,
+            replacement=new_text,
+            ask_if_uncertain=False,
+            user_explicit_delete=True,
+            theme="system",
+        )
+        if d_res.get("ok"):
+            edit_engine.record_ai_write(hwnd, new_text)
+        return {"ok": bool(d_res.get("ok")), "phase": "surgical_replace", "delete_result": d_res}
+
+    del_mode = "clear_all" if sc in ("all", "clear_all") else "delete_last_ai_write"
+    d_res = edit_engine.delete_editor_content(
+        hwnd=hwnd,
+        mode=del_mode,
+        ask_if_uncertain=bool(ask_if_uncertain),
+        user_explicit_delete=bool(user_explicit_delete),
+        theme="system",
+    )
+    if d_res.get("cancelled_by_user"):
+        return d_res
+    if not d_res.get("ok"):
+        return d_res
+
+    text_to_write = ("\n\n" + new_text) if d_res.get("user_preferred_append") else new_text
+    t_res = type_text(
+        text=text_to_write,
+        press_enter=press_enter,
+        title_keyword=title_keyword,
+        physical=False,
+        human_like=human_like,
+        task_type=task_type,
+        speed=speed,
+    )
+    return {
+        "ok": bool(t_res.get("ok")),
+        "delete_result": d_res,
+        "write_result": t_res,
+    }
+
+
+@mcp.tool()
+def ask_user_decision(
+    title: str,
+    problem: str,
+    options_json: str,
+    context_preview: str = "",
+    target_badge: str = "",
+    theme: str = "system",
+    timeout_sec: int = 60,
+) -> dict:
+    """[v6.5] Pop up a sleek, minimalist Gemini Liquid-Glass decision card strictly matching the Windows OS
+    system theme (AppsUseLightTheme) when AI encounters ambiguity, an unexpected error, or a risky choice.
+
+    `options_json`: JSON array of objects, e.g.:
+      '[{"id":"clear","label":"清空重写","desc":"删除旧内容后重新写入","recommended":true},{"id":"append","label":"保留并追加","desc":"不删旧字，换行续写"}]'
+    """
+    try:
+        opts = json.loads(options_json)
+        if not isinstance(opts, list):
+            return {"ok": False, "error": "options_json must be a JSON list of option dicts"}
+    except Exception as e:
+        return {"ok": False, "error": f"Invalid options_json: {e}"}
+
+    eff_theme = str(theme or "system").lower()
+    if eff_theme in ("system", "auto", ""):
+        eff_theme = decision_dialog.get_windows_system_theme()
+    _ensure_overlay(f"等待主人拍板 · {title[:16]}")
+    return decision_dialog.ask_user_decision(
+        title=title,
+        problem=problem,
+        options=opts,
+        context_preview=context_preview,
+        target_badge=target_badge,
+        theme=eff_theme,
+        timeout_sec=int(timeout_sec),
+    )
 
 
 if __name__ == "__main__":
