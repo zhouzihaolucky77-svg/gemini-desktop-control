@@ -976,8 +976,8 @@ def run_overlay(state_file: str, abort_file: str):
         font_ime_mono = font_pill
         font_ime_pinyin = font_pill
 
-    # Pre-bake 36 solid-delta cursor phase sprites once (~140ms startup, 0.004ms per frame lookup!)
-    cursor_cache = [pil_to_pbgra(build_cursor_sprite(i / 36.0)) for i in range(36)]
+    # Pre-bake 12 solid-delta cursor phase sprites once (~45ms startup, 3x faster cold boot!)
+    cursor_cache = [pil_to_pbgra(build_cursor_sprite(i / 12.0)) for i in range(12)]
 
     surface = PersistentLayeredSurface(hwnd, sw, sh)
     border_engine = FastAuroraBorder(sw, sh)
@@ -1052,13 +1052,14 @@ def run_overlay(state_file: str, abort_file: str):
         cur = state.get("cursor")
         if cur and len(cur) == 2:
             nx, ny = float(cur[0]), float(cur[1])
-            if not has_cursor:
+            if not has_cursor or mode == "spawn":
                 cur_x, cur_y = nx, ny
                 tgt_x, tgt_y = nx, ny
                 cur_vx = cur_vy = 0.0
                 has_cursor = True
                 path_active = False
-                cursor_mode = mode
+                cursor_trail.clear()
+                cursor_mode = "glide"
             elif mode == "track":
                 # Live 140Hz tracking mode (for drags/sliders/viewports): NEVER reset velocity!
                 cursor_mode = "track"
@@ -1322,7 +1323,7 @@ def run_overlay(state_file: str, abort_file: str):
             else:
                 cursor_alpha = max(0.0, cursor_alpha - dt * 5.5)
             if cursor_alpha > 0.02 and has_cursor:
-                c_idx = int((phase * 36) % 36)
+                c_idx = int((phase * 12) % 12)
                 c_spr = cursor_cache[c_idx]
                 for (tx_tr, ty_tr, ts_tr) in cursor_trail:
                     age = max(0.0, 1.0 - (t_frame_start - ts_tr) / 0.095)
