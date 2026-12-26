@@ -2743,7 +2743,7 @@ def task_checkpoint(
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# v6.5 SELF-CORRECTING EDITING, SMART DELETION & HITL MINIMALIST DECISION MODAL
+# v6.6 COGNITIVE CONTENT-VALUE, MULTI-TAB & SELF-CORRECTING HITL ENGINE
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @mcp.tool()
@@ -2757,7 +2757,7 @@ def delete_text(
     user_explicit_delete: bool = False,
     physical: bool = False,
 ) -> dict:
-    """[v6.5] Smart self-evaluating deletion & surgical text editing with auto pre-delete snapshot & HITL confirmation!
+    """[v6.6] Cognitive content-value & multi-tab-aware smart deletion with auto pre-delete snapshot & HITL modal!
 
     Modes:
       - clear_all: wipe all text (silently via UIA ValuePattern / Win32 EM_REPLACESEL first, 0 cursor hijack!)
@@ -2766,11 +2766,12 @@ def delete_text(
       - backspace / delete_forward: delete `count` exact characters
       - delete_line: remove the last line
 
-    Self-thinking safety:
-      - Reads existing content & checks AI's own write ledger first.
-      - Always saves a lossless pre-delete snapshot (recoverable via `undo_redo("restore_snapshot")`).
-      - When existing non-AI content is detected and `ask_if_uncertain=True` (and `user_explicit_delete=False`),
-        automatically pops the minimalist Gemini Decision Modal so the user picks the best option!
+    Cognitive Content-Value Safety (Intent × Value):
+      - Classifies text into `disposable_draft` / `valuable_work` / `critical_sensitive` & scans multi-tabs.
+      - When `user_explicit_delete=True` on an obvious `disposable_draft`, executes SILENTLY (0 popup, auto snapshot).
+      - When active tab is a saved work file with a draft tab next door, or content is valuable/sensitive,
+        pops a Windows-system-theme goal-advancing card (switch tab / backup-and-clear / trim tail draft / open new tab)
+        with auto-redacted secrets & semantic evidence chips.
     """
     ab = _is_aborted(auto_clear_stale=True)
     if ab:
@@ -2868,10 +2869,13 @@ def correct_and_rewrite(
         return d_res
 
     text_to_write = ("\n\n" + new_text) if d_res.get("user_preferred_append") else new_text
+    # If user chose switch_to_draft_and_clear or open_new_tab, the window's title changed while hwnd stayed identical;
+    # clear title_keyword so type_text seamlessly targets the already-bound _bound_hwnd!
+    write_kw = "" if d_res.get("action") in ("switch_to_draft_and_clear", "open_new_tab") else title_keyword
     t_res = type_text(
         text=text_to_write,
         press_enter=press_enter,
-        title_keyword=title_keyword,
+        title_keyword=write_kw,
         physical=False,
         human_like=human_like,
         task_type=task_type,
@@ -2891,14 +2895,15 @@ def ask_user_decision(
     options_json: str,
     context_preview: str = "",
     target_badge: str = "",
+    evidence_tags: Optional[list[str]] = None,
     theme: str = "system",
     timeout_sec: int = 60,
 ) -> dict:
-    """[v6.5] Pop up a sleek, minimalist Gemini Liquid-Glass decision card strictly matching the Windows OS
-    system theme (AppsUseLightTheme) when AI encounters ambiguity, an unexpected error, or a risky choice.
+    """[v6.6] Pop up a sleek, minimalist Gemini Liquid-Glass decision card strictly matching the Windows OS
+    system theme (AppsUseLightTheme) with semantic evidence tags & goal-advancing options.
 
     `options_json`: JSON array of objects, e.g.:
-      '[{"id":"clear","label":"清空重写","desc":"删除旧内容后重新写入","recommended":true},{"id":"append","label":"保留并追加","desc":"不删旧字，换行续写"}]'
+      '[{"id":"backup_clear","label":"先备份再清空重写","desc":"留存备份文件后安全清空","recommended":true},{"id":"new_tab","label":"新开标签页来写","desc":"保留旧文件不动"}]'
     """
     try:
         opts = json.loads(options_json)
@@ -2917,6 +2922,7 @@ def ask_user_decision(
         options=opts,
         context_preview=context_preview,
         target_badge=target_badge,
+        evidence_tags=evidence_tags or [],
         theme=eff_theme,
         timeout_sec=int(timeout_sec),
     )
