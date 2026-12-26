@@ -1,13 +1,38 @@
 # Gemini Desktop Control (`gemini-desktop-control`)
 
-> **无打扰、高颜值、最高 140 FPS 的 Windows 桌面自动化 MCP Server & Agent Skill**  
-> *Non-intrusive, up to 140 FPS Windows Desktop Automation MCP Server with Adaptive Frosted-Glass Virtual IME & Curved Minimum-Jerk Virtual Cursor.*
+> **无打扰、高颜值、最高 140 FPS 的 Windows 桌面自动化 MCP Server & Agent Skill（v4.0 Ultra）**  
+> *Non-intrusive, up to 140 FPS Windows Desktop Automation MCP Server featuring Set-of-Mark Visual Grounding, Offline Native WinRT OCR, Occlusion-Proof Background Capture, Aurora 2.0 Target Lock Overlay & Adaptive Frosted-Glass Virtual IME.*
 
 ![Light Mode Preview](assets/ime_light.png)
 
 ---
 
-## 🔥 v3.5 Pro 重磅更新 / What's New（本次新增内容）
+## 🚀 v4.0 Ultra 旗舰大更新 / What's New in v4.0 Ultra
+
+对标 2025–2026 前沿 Windows GUI Agent 架构（Microsoft UFO2 / OmniParser SoM / WinRT 原生通道），在**零重型第三方依赖、理论 358 FPS 满帧性能**的基础上，全面补齐「看得穿、找得准、点不偏、绝不抢鼠」四大核心能力：
+
+- **🎯 Set-of-Mark (SoM) 视觉编号定位（`annotated_screenshot` + `click_mark`）**：
+  - 自动深层扫描目标窗口全部可交互 UIA 控件，在截图上叠加谷歌四色圆角数字标牌 `[1]..[N]` 并缓存几何中心；AI 只需喊 `click_mark(14)` 即可 **99%+ 精准点击**，彻底告别盲猜像素坐标。
+- **👁️ 零依赖原生离线 WinRT OCR（`ocr_find` + `ocr_click`）**：
+  - 直连 Windows 10/11 系统内置 `Windows.Media.Ocr` 引擎（零 pip 依赖、零显存占用、中英混排高精度），哪怕遇到**剪映、Photoshop、游戏菜单、自绘画布**等无 UIA 树界面，屏幕上有字就能秒定位并精准点击！
+- **🪟 穿透遮挡后台窗口截图（`capture_window`）**：
+  - 调用 Win32 `PrintWindow(PW_RENDERFULLCONTENT)` + `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` 自动裁掉 Win11 阴影黑边——**即使目标窗口被你正在用的软件完全盖在底层，AI 也能清晰看见完整画面**，真正做到 100% 不切窗、不置顶。
+- **🖱️ 25ms 闪点归位 + 同窗感知「主人优先礼让」**：
+  - 彻底消灭 `physical=True` 拖走鼠标的顽疾：所有物理点击/划选均自动记录并瞬移归位真实光标；
+  - `ui_invoke` 升级原生 COM + 28 层深层 BFS（全面覆盖 Chrome / Edge / Electron 深层网页链接），新增 `read_ui_text(scroll_pages=N)` 后台翻页读长文与 `select_text()` 划选复制；
+  - **智能同窗礼让守卫（Window-Scoped Human Yield）**：仅当检测到主人正在操作**同一个被绑定窗口**时才温和礼让暂停 1.4 秒；主人在别的窗口办公/刷网页时，AI 后台全速运转绝不中断。
+- **⚡ 智能等待、多显示器、剪贴板与无打扰分屏**：
+  - 新增 `wait_for_change()`（后台像素差分等待画面加载稳定）与 `wait_for_text()`（WinRT OCR 等待目标文字出现），告别盲目 `sleep`；
+  - 新增 `list_monitors()` 与 `screenshot(monitor=0/1/2)` 多屏支持、`clipboard_get/set` 以及不抢焦点的 `window_manage`（`snap_left` / `snap_right` / `center` / `move_resize`）。
+- **✨ 极光 2.0 视觉进化（`overlay.py`）**：
+  - **目标锁定微光框（Target Lock Reticle）**：触发 `click_mark` / `ui_invoke` / `ocr_click` 前，在控件四周闪现 0.48s 蓝紫渐变四角锁定框；
+  - **灵动岛防遮挡自动避让**：鼠标靠近顶部灵动岛时自动淡出至 16% 透明度，绝不挡住浏览器标签页，并支持步骤进度细条显示。
+
+![Set-of-Mark v4.0 Preview](assets/som_v4_preview.png)
+
+---
+
+## 🔥 v3.5 Pro 历史核心特性（全部完整保留）
 
 本次升级在保持**零额外第三方依赖**与**最高 140 FPS 极光悬浮层**的基础上，正式把适用边界从日常办公软件拓展至**单机/沙盒游戏、3D 建模与专业摄影调色**，并补齐了**长时间连续运行加固**：
 
@@ -105,11 +130,17 @@ python server.py --selftest
 
 | 工具名 | 说明 |
 | :--- | :--- |
-| `start_session` / `end_session` | 开启 / 优雅淡出关闭液态玻璃极光悬浮层 |
-| `list_windows` / `desktop_info` | 枚举可见窗口、分辨率与当前绑定状态 |
+| `start_session` / `end_session` | 开启 / 优雅淡出关闭液态玻璃极光 2.0 悬浮层 |
+| `list_windows` / `list_monitors` / `desktop_info` | 枚举可见窗口、多显示器虚拟坐标与当前绑定状态 |
 | `focus_window(title_keyword, bring_to_front=False)` | 绑定目标窗口并开启实时追踪（默认绝不抢前台） |
-| `screenshot(grid=False)` | 截屏观察（可选叠加坐标网格辅助视觉定位） |
-| `inspect_ui` / `ui_invoke` | 后台遍历 UIA 控件树并静默触发点击（2.8s 防卡死保护） |
+| `capture_window(title_keyword)` | **v4.0** Win32 `PrintWindow` 穿透遮挡后台窗口截图（不切窗、自动去阴影边） |
+| `annotated_screenshot` / `click_mark(id)` | **v4.0** Set-of-Mark 自动编号标注截图 + 目标锁定框精准点击 |
+| `ocr_find(text)` / `ocr_click(text)` | **v4.0** Windows 原生离线 WinRT OCR 中英文识字找点与点击（通吃自绘/游戏/剪映） |
+| `wait_for_change` / `wait_for_text` | **v4.0** 智能像素变化检测与 OCR 文字出现等待，告别盲目 sleep |
+| `read_ui_text(scroll_pages)` / `select_text` | **v4.0** 后台自动滚轮多屏读文 + 无感划选复制并归位光标 |
+| `clipboard_get` / `clipboard_set` / `window_manage` | **v4.0** 安全剪贴板读写与无打扰贴边分屏/窗口管理 |
+| `screenshot(grid=False, monitor=1)` | 多屏截屏观察（可选叠加坐标网格辅助视觉定位） |
+| `inspect_ui` / `ui_invoke` | 深层 28 级 UIA 控件遍历与静默触发（拒绝静默时 25ms 闪点归位） |
 | `mouse_move` / `mouse_click` / `mouse_drag` / `mouse_scroll` | 曲线变速虚拟光标移动、后台点击、拖拽与滚轮 |
 | `type_text(text, human_like=True, task_type="auto", speed=1.0)` | 虚拟输入法 + 拟人自适应节奏输入（支持中英混排与 Emoji） |
 | `hotkey` / `press_key` / `wait_seconds` | 带前台防误触保护的快捷键与按键 |
