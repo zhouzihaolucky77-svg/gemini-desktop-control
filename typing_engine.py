@@ -204,15 +204,15 @@ def build_profile(text: str, task_type: str, speed: float = 1.0) -> TypingProfil
     spd = max(0.35, min(3.5, float(speed or 1.0)))
     cjk_ratio = sum(1 for c in text if is_cjk(c)) / n
 
-    # Base parameters by task nature (natural 2-4 char spoken/written words so text flows smoothly, never chunky!)
+    # Base parameters by task nature (crisp, natural fluent touch-typing ~7-10 cps: readable IME without sluggishness!)
     #                key_dt, commit, post,  comma, sent,  nl,    minP, maxP, think, max_budget
     presets = {
-        "chat":     (0.052,  0.10,   0.045, 0.13,  0.22,  0.26,  2,    3,    0.04,  20.0),
-        "document": (0.046,  0.09,   0.040, 0.12,  0.22,  0.26,  2,    4,    0.02,  22.0),
-        "search":   (0.036,  0.08,   0.035, 0.08,  0.12,  0.15,  2,    4,    0.01,  12.0),
-        "form":     (0.040,  0.08,   0.035, 0.09,  0.14,  0.16,  2,    4,    0.01,  14.0),
-        "code":     (0.044,  0.05,   0.025, 0.06,  0.09,  0.14,  2,    5,    0.01,  18.0),
-        "fast":     (0.015,  0.03,   0.020, 0.04,  0.06,  0.08,  4,    8,    0.00,  10.0),
+        "chat":     (0.032,  0.055,  0.025, 0.075, 0.12,  0.14,  2,    4,    0.02,  11.0),
+        "document": (0.028,  0.050,  0.022, 0.070, 0.12,  0.14,  2,    4,    0.01,  12.0),
+        "search":   (0.024,  0.045,  0.020, 0.050, 0.08,  0.10,  2,    5,    0.00,  7.0),
+        "form":     (0.026,  0.045,  0.020, 0.055, 0.08,  0.10,  2,    5,    0.00,  8.0),
+        "code":     (0.026,  0.035,  0.018, 0.040, 0.06,  0.09,  3,    6,    0.00,  10.0),
+        "fast":     (0.012,  0.022,  0.012, 0.030, 0.045, 0.06,  4,    8,    0.00,  6.0),
     }
     key_dt, commit, post, comma, sent, nl, min_p, max_p, think, max_budget = presets.get(task_type, presets["document"])
 
@@ -236,13 +236,13 @@ def build_profile(text: str, task_type: str, speed: float = 1.0) -> TypingProfil
         min_p = min(5, min_p + 1)
         max_p = min(11, max_p + 3)
 
-    # Choose visual pinyin batch step ONLY for very long passages, compensating key_dt so total time stays smooth
+    # Choose visual pinyin batch step smoothly so medium/long passages feel like crisp fluent touch-typing
     py_step = 1
     en_step = 1
-    if n > 220:
+    if n > 55:
         py_step = 2
         en_step = 2
-    if n > 450:
+    if n > 240:
         py_step = 3
         en_step = 3
 
