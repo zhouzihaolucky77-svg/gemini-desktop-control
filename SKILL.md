@@ -40,9 +40,12 @@ description: >
   - 严格读取 Windows 注册表系统主题 **`AppsUseLightTheme`**（系统浅色就浅色、系统深色就深色，绝不按昼夜乱切）；支持语义证据徽章自动换行、脱敏预览、2–4 个清晰选择卡（鼠标点击 / 数字键 `1–4` / `Enter` 选推荐 / `ESC` 取消 / “本次会话同类情况记住选择”）。
 - **事务级文件/剪贴板回滚（`task_checkpoint`）**：长程高危操作前先 `create`，出错一键 `rollback`。
 
-### 4. 140FPS 液态极光 2.0 视觉与专业创作扩展（游戏 / 3D / 调色）
-- `focus_window` / `observe_window` / `act_element` 全部自动绑定极光边框与虚拟光标；窗口被遮挡或最小化时边框严格裁剪不穿模，顶部毛玻璃灵动岛自动滑驻屏幕顶中常驻提示，按 **`ESC`** 全局急停，结束后务必 `end_session()`。
-- 完整支持拟人液态玻璃中文输入法（`type_text`）、单机/沙盒游戏 100 键硬件扫描码与 3D 相对视角（`hold_keys` / `mouse_move_relative` / `action_sequence`）、Blender/CAD 视口精调（`viewport_drag`）与 Lightroom/PS 直方图量化调色（`color_probe` + `screenshot_region`）。
+### 4. 跨软件通用输入框编排、极速单轮调用与 140FPS 液态极光 2.0（v6.7）
+- **记事本只是范例，全套体验跨软件通用**：`edit_engine.find_editable_control()` 自动适配 **记事本 / Word / WPS / VS Code / Chrome / Edge / QQ / 微信 / 资源管理器 / 系统设置 / 表单与搜索框**——优先锁定当前焦点或真正可写的 `EditControl` / `DocumentControl`（绝不误抓网页正文或聊天记录），并在聊天软件里自动优先定位底部发消息输入框！
+- **标志性视觉编排（光标淡入 → 曲线滑行 → 点击选中对话框 → 虚拟输入法打字）**：每次 `type_text` / `correct_and_rewrite` 都会先让极光虚拟光标在窗口内自然淡化冒出（`0→1`），沿贝塞尔弧线丝滑飞向真实输入框（配四角锁定框），以可见极光水波纹 + **零光标真实后台点击激活输入框**（UIA `SetFocus` / `WM_LBUTTONDOWN` / `InjectTouchInput`），随后光标优雅淡出、无缝切入输入框内真英文拼音 + 1px 精准跟随中文候选栏输入！
+- **极速少轮次调用原则（大幅降低反重力等待耗时）**：
+  - 优先单步直达：`type_text(..., title_keyword=..., bring_to_front=True, auto_end=True)` 或 `correct_and_rewrite(..., title_keyword=..., bring_to_front=True, auto_end=True)` 可在 **1 个工具调用内** 完成「绑定窗口 → 价值自评与清删 → 光标淡入弧线点击输入框 → 真拼音打字 → 淡出收尾」，无需拆成 `list_windows` → `focus_window` → `delete_text` → `type_text` → `end_session` 5 轮空耗！
+  - 完整支持单机/沙盒游戏 100 键硬件扫描码与 3D 相对视角（`hold_keys` / `mouse_move_relative` / `action_sequence`）、Blender/CAD 视口精调（`viewport_drag`）与 Lightroom/PS 直方图量化调色（`color_probe` + `screenshot_region`）。
 
 ## 二、安全与反作弊红线
 - 严禁用于带内核级反作弊的联机竞技网游；仅限单机游戏、创意沙盒、办公与专业创作软件。
