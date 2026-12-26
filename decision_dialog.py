@@ -551,6 +551,16 @@ def ask_user_decision(
     os.close(fd1)
     fd2, resp_p = tempfile.mkstemp(prefix="agy_dlg_resp_", suffix=".json")
     os.close(fd2)
+    # Signal overlay.py that a HITL decision dialog owns ESC so pressing ESC to cancel the popup
+    # never triggers overlay.py's global emergency abort!
+    shot_dir = os.path.join(tempfile.gettempdir(), "agy_desktop_shots")
+    os.makedirs(shot_dir, exist_ok=True)
+    dlg_lock = os.path.join(shot_dir, "dialog_active.lock")
+    try:
+        with open(dlg_lock, "w", encoding="utf-8") as lf:
+            lf.write(str(os.getpid()))
+    except Exception:
+        pass
     try:
         payload = {
             "title": title,
@@ -586,7 +596,10 @@ def ask_user_decision(
     except Exception as e:
         return {"ok": False, "cancelled": True, "error": str(e)}
     finally:
-        for p in (req_p, resp_p):
+        # Hold dialog_active.lock briefly (0.20s) so an ESC keypress releasing after dialog close
+        # cannot race with overlay.py's GetAsyncKeyState(VK_ESCAPE) poll.
+        time.sleep(0.20)
+        for p in (dlg_lock, req_p, resp_p):
             try:
                 if os.path.exists(p):
                     os.remove(p)
