@@ -78,7 +78,7 @@ def get_dwm_bounds(hwnd: int) -> tuple[int, int, int, int]:
 def list_monitors() -> list[dict[str, Any]]:
     """Enumerate all connected monitors with virtual desktop coordinates."""
     out = []
-    with mss.mss() as sct:
+    with mss.MSS() as sct:
         for idx, mon in enumerate(sct.monitors):
             out.append({
                 "index": idx,
@@ -164,7 +164,7 @@ def capture_window_image(hwnd: int) -> tuple[Optional[Image.Image], tuple[int, i
     # Fallback to screen-region grab if PrintWindow failed or returned black
     if img is None:
         try:
-            with mss.mss() as sct:
+            with mss.MSS() as sct:
                 reg = {"left": dl, "top": dt, "width": max(1, dr - dl), "height": max(1, db - dt)}
                 raw = sct.grab(reg)
                 img = Image.frombytes("RGB", raw.size, raw.rgb)
