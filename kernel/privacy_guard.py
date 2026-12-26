@@ -26,6 +26,7 @@ from ctypes import wintypes
 import json
 import os
 import re
+import time
 from typing import Any, Optional
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -265,29 +266,46 @@ def update_privacy_policy(
     return {"ok": True, "policy": get_privacy_policy()}
 
 
+_PROC_CACHE: dict[int, tuple[str, float]] = {}
+_PROC_CACHE_TTL = 5.0
+
+
 def get_process_name(hwnd: int) -> str:
-    """Resolve executable basename (e.g. 'notepad.exe') for a Win32 HWND without heavy psutil overhead."""
+    """Resolve executable basename (e.g. 'notepad.exe') for a Win32 HWND with a 5s bounded TTL cache."""
     if not hwnd:
         return ""
+    h_int = int(hwnd)
+    now = time.monotonic()
+    hit = _PROC_CACHE.get(h_int)
+    if hit is not None and (now - hit[1]) < _PROC_CACHE_TTL:
+        return hit[0]
+
+    result = ""
     try:
-        _, pid = win32process.GetWindowThreadProcessId(int(hwnd))
-        if not pid:
-            return ""
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        kernel32 = ctypes.windll.kernel32
-        hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
-        if not hproc:
-            return ""
-        try:
-            buf = ctypes.create_unicode_buffer(512)
-            size = wintypes.DWORD(512)
-            if kernel32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(size)):
-                return os.path.basename(buf.value).lower()
-        finally:
-            kernel32.CloseHandle(hproc)
+        _, pid = win32process.GetWindowThreadProcessId(h_int)
+        if pid:
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            kernel32 = ctypes.windll.kernel32
+            hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if hproc:
+                try:
+                    buf = ctypes.create_unicode_buffer(512)
+                    size = wintypes.DWORD(512)
+                    if kernel32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(size)):
+                        result = os.path.basename(buf.value).lower()
+                finally:
+                    kernel32.CloseHandle(hproc)
     except Exception:
         pass
-    return ""
+
+    if len(_PROC_CACHE) > 256:
+        cutoff = now - _PROC_CACHE_TTL
+        for k in [k for k, v in _PROC_CACHE.items() if v[1] < cutoff]:
+            _PROC_CACHE.pop(k, None)
+        if len(_PROC_CACHE) > 256:
+            _PROC_CACHE.clear()
+    _PROC_CACHE[h_int] = (result, now)
+    return result
 
 
 def check_window_privacy(hwnd: int = 0, title: str = "", process_name: str = "") -> PrivacyVerdict:

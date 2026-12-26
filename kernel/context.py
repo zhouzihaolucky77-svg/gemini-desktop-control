@@ -26,6 +26,7 @@ import win32process
 
 import bg_driver
 from kernel import privacy_guard
+from kernel.event_bus import EVENT_BUS
 import pro_input
 from renderer.overlay_client import OverlayClient
 import vision_tools
@@ -59,6 +60,22 @@ class RuntimeContext:
         self.bound_hwnd: int = 0
         self.overlay = OverlayClient(base_dir=self.base_dir, shot_dir=self.shot_dir)
         self.registry: Any = None  # attached by microkernel bootstrap
+        EVENT_BUS.add_listener(self._on_bound_window_event)
+
+    def _on_bound_window_event(self, ev: dict[str, Any]) -> None:
+        """Push bound-window geometry changes directly to the standalone 140FPS overlay without polling."""
+        bh = self.bound_hwnd
+        if not bh or ev.get("root_hwnd") != bh:
+            return
+        if ev.get("event") in ("movesize_end", "location_change", "minimize_end"):
+            try:
+                if win32gui.IsWindow(bh) and not win32gui.IsIconic(bh):
+                    rect = list(vision_tools.get_dwm_bounds(bh))
+                    if self.overlay.state.get("target_rect") != rect:
+                        self.overlay.state["target_rect"] = rect
+                        self.overlay.write_state()
+            except Exception:
+                pass
 
     # ── Shot cache management ─────────────────────────────────────────────────
     def prune_shot_dir(self, max_keep: int = MAX_CACHED_SHOTS) -> int:
@@ -66,7 +83,7 @@ class RuntimeContext:
         try:
             entries = []
             for fn in os.listdir(self.shot_dir):
-                if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_", "window_", "som_", "apex_", "micro_")):
+                if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_", "window_", "som_", "apex_", "micro_", "cdp_", "icons_")):
                     full = os.path.join(self.shot_dir, fn)
                     try:
                         entries.append((os.path.getmtime(full), full))

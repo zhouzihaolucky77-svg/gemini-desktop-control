@@ -12,7 +12,7 @@ import hashlib
 import time
 from typing import Any, Literal, Optional
 
-ElementSource = Literal["uia", "winrt_ocr", "som", "msaa", "com", "hybrid"]
+ElementSource = Literal["uia", "winrt_ocr", "som", "msaa", "com", "cdp", "icon_cv", "icon_onnx", "hybrid"]
 
 
 def make_stable_id(role: str, automation_id: str, name: str, rel_cx: float, rel_cy: float) -> str:

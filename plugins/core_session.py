@@ -9,15 +9,17 @@ import win32con
 import win32gui
 
 from kernel import privacy_guard
+from kernel.event_bus import EVENT_BUS
 import native_bridge
 import vision_tools
 
 
 def register(registry: Any, ctx: Any) -> None:
     def start_session(status: str = "Gemini 正在协助操控窗口") -> dict:
-        """Start standalone 140FPS Aurora overlay renderer daemon (non-intrusive, press ESC anytime to stop)."""
+        """Start standalone 140FPS Aurora overlay renderer daemon & Win32 SetWinEventHook bus (press ESC anytime to stop)."""
         ctx.overlay.clear_abort_flag()
         pruned = ctx.prune_shot_dir()
+        EVENT_BUS.start()
         ctx.ensure_overlay(status)
         return {
             "ok": True,
@@ -25,6 +27,7 @@ def register(registry: Any, ctx: Any) -> None:
             "status": status,
             "pruned_old_shots": pruned,
             "renderer": ctx.overlay.status_dict(),
+            "event_bus": EVENT_BUS.status(),
         }
 
     def end_session() -> dict:
@@ -33,12 +36,12 @@ def register(registry: Any, ctx: Any) -> None:
         return {"ok": True, "overlay": "stopped"}
 
     def desktop_info() -> dict:
-        """Get v7.0 microkernel telemetry: screen size, cursor, active window, standalone renderer status, tool groups & privacy policy."""
+        """Get v7.5 Golden Channels microkernel telemetry: screen, renderer, WinEvent bus, tool groups & privacy policy."""
         w, h = pyautogui.size()
         mx, my = pyautogui.position()
         return {
-            "version": "v7.0-microkernel",
-            "architecture": "microkernel+plugins+standalone_renderer+element_ir+capture_privacy",
+            "version": "v7.5-golden-channels",
+            "architecture": "microkernel+plugins+standalone_renderer+element_ir+capture_privacy+cdp+fast_lane+winevent+icon_vision",
             "screen_width": w,
             "screen_height": h,
             "user_mouse": [mx, my],
@@ -50,6 +53,7 @@ def register(registry: Any, ctx: Any) -> None:
             "cached_shots": ctx.count_cached_shots(),
             "max_cached_shots": ctx.max_cached_shots,
             "renderer": ctx.overlay.status_dict(),
+            "event_bus": EVENT_BUS.status(),
             "registry": ctx.registry.stats() if ctx.registry else {},
             "privacy_guard": {
                 "active": True,

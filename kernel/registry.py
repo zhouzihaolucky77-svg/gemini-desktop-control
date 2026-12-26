@@ -48,6 +48,10 @@ GROUP_DEFINITIONS: dict[str, tuple[str, str]] = {
     "window": ("多屏与窗口编排雷达", "多显示器枚举、无打扰贴边分屏/缩放与进程模态弹窗雷达"),
     "hitl_extra": ("撤销快照与事务回滚检查点", "内存无损快照撤销恢复（undo_redo）与文件/剪贴板事务级检查点（task_checkpoint）"),
     "office": ("Tier-0 活体 Office / WPS & 资源管理器 COM 直通桥", "零点击读写活体 Excel/WPS 表格、Word/WPS 文字、PPT/WPS 演示与资源管理器实时标签页"),
+    "cdp": ("Tier-0.5 CDP 浏览器与 Electron 直通桥", "零抢焦点直连 Edge/Chrome/Electron DOM、Shadow DOM 与 iframe，支持 c* ElementIR 观测、后台点击/填表与 JS 求值"),
+    "fast_lane": ("Tier-0.25 受控 PowerShell 与文件/系统快车道", "四级风控受控 PowerShell、回收站安全删、自动备份写盘、Zip-Slip 防护与脱敏进程/端口/文件直查"),
+    "events": ("Win32 SetWinEventHook 事件驱动监听", "0% 轮询占用的 OS 级窗口/弹窗/标题/焦点/值变化事件流监听与毫秒级唤醒等待"),
+    "icon_vision": ("可选轻量级本地无字图标检测插件", "离线 OpenCV 形态学+光环一致性 / 可选 ONNX 图标检测与多尺度模板匹配，消灭无字图标盲区（输出 i* ElementIR）"),
     "creative": ("单机游戏硬件扫描码、3D 视口与复合宏序列", "100 键硬件扫描码长按、S 曲线 3D 相对视角、Blender/LR 修饰键视口拖拽与 25 步低延迟动作序列"),
 }
 

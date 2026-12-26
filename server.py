@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Windows Desktop Control MCP Server v7.0 — Microkernel + Plugins + Standalone 140FPS Renderer.
+"""Windows Desktop Control MCP Server v7.5 — Microkernel + Golden Channels + Standalone 140FPS Renderer.
 
-Architecture Highlights (v7.0 Microkernel Foundation):
+Architecture Highlights (v7.5 Golden Channels on v7.0 Microkernel):
   1. Microkernel + Plugin Directory (`kernel/` + `plugins/`):
-     - `server.py` is a thin ~170-line microkernel bootstrapper; all 53 domain tools live in 6 clean plugins.
+     - `server.py` stays a thin ~160-line microkernel bootstrapper; 64 domain tools live in 10 modular plugins.
   2. Standalone 140FPS Renderer Process (`renderer/overlay_daemon.py` + `renderer/overlay_client.py`):
      - Zero rendering code in the MCP server; isolated daemon with parent-PID watchdog & zero-latency UDP IPC.
-  3. Unified ElementIR Intermediate Representation (`kernel/element_ir.py`):
-     - UIA, WinRT OCR, Set-of-Mark, and Edit controls emit one canonical `ElementIR` schema.
-  4. Capture-Layer Privacy Blacklist & Redaction (`kernel/privacy_guard.py`):
-     - Blocks password managers / UAC / banking windows BEFORE capture, physically masks password pixels
-       on PIL images before disk write, and redacts API keys/passwords/PII across UIA, OCR & clipboard.
+  3. Golden Channels (v7.5):
+     - Tier 0.25 Governed PowerShell & Native File/System Fast Lane (`fast_lane` group)
+     - Tier 0.5 CDP Browser & Electron Direct Bridge (`cdp` group, DOM + Shadow DOM `c*` ElementIR)
+     - OS-Level Win32 `SetWinEventHook` Event-Driven Bus (`kernel/event_bus.py` + `events` group, 0% idle polling)
+     - Optional Lightweight Local Icon Detector (`icon_vision` group, offline OpenCV + optional ONNX `i*` ElementIR)
+  4. Unified ElementIR Intermediate Representation (`kernel/element_ir.py`) & Capture-Layer Privacy Guard (`kernel/privacy_guard.py`)
   5. Core Resident Tools + Dynamic Tool Groups / Meta-Router (`kernel/registry.py`):
-     - Default MCP surface exposes only 16 lean schemas (12 core + 4 meta/group/privacy, cutting schema tokens ~72%)
-       while keeping all 53 tools instantaneously callable via `invoke_tool` or dynamically mountable via
+     - Default MCP surface stays at 16 lean schemas (12 core + 4 meta/group/privacy, cutting schema tokens ~76.5%)
+       while keeping all 64 domain tools instantaneously callable via `invoke_tool` or dynamically mountable via
        `manage_tool_groups` (pass `--all-tools` or `DESKTOP_CONTROL_EXPOSE_ALL=1` for flat legacy mode).
 """
 from __future__ import annotations
@@ -52,7 +53,7 @@ EXPOSE_ALL = (
     or (str(os.environ.get("DESKTOP_CONTROL_EXPOSE_ALL", "")).strip().lower() in ("1", "true", "yes"))
 )
 
-mcp = FastMCP("desktop-control")
+mcp = FastMCP("desktop-control", log_level="WARNING")
 CTX = RuntimeContext(base_dir=BASE_DIR)
 REGISTRY = MicrokernelRegistry(mcp=mcp, expose_all=EXPOSE_ALL)
 CTX.registry = REGISTRY
@@ -63,8 +64,8 @@ LOADED_PLUGINS = load_all_plugins(REGISTRY, CTX)
 # ── Microkernel Meta-Router, Dynamic Tool Groups & Privacy Control (4 Resident Tools) ──
 
 def list_tool_groups(group: str = "") -> dict[str, Any]:
-    """[v7.0 Meta-Router] List all plugin tool groups (`vision`, `input`, `window`, `hitl_extra`, `office`, `creative`),
-    their activation state, and compact tool signatures. Pass `group='office'` to inspect one group in detail.
+    """[v7.5 Meta-Router] List all plugin tool groups (`vision`, `input`, `window`, `hitl_extra`, `office`, `cdp`,
+    `fast_lane`, `events`, `icon_vision`, `creative`), their activation state, and compact tool signatures.
     """
     return REGISTRY.list_groups(group=group)
 
@@ -90,10 +91,12 @@ def invoke_tool(
     args: Optional[dict[str, Any]] = None,
     args_json: str = "",
 ) -> Any:
-    """[v7.0 Unified Meta-Router] Directly invoke ANY of the 53 registered tools across all 6 plugin groups
-    without loading all 53 schemas into context! Example:
-      invoke_tool(tool="office_excel", args={"action": "read", "cell_range": "A1:D5"})
-      invoke_tool(tool="ocr_click", args={"text": "保存", "title_keyword": "记事本"})
+    """[v7.5 Unified Meta-Router] Directly invoke ANY of the 64 domain tools across all 10 plugin groups
+    without loading all schemas into context! Examples:
+      invoke_tool(tool="cdp_observe", args={"title_keyword": "GitHub"})
+      invoke_tool(tool="file_fast_op", args={"action": "search", "path": "D:\\work", "pattern": "*.pdf"})
+      invoke_tool(tool="detect_icons", args={"title_keyword": "Blender"})
+      invoke_tool(tool="wait_desktop_event", args={"event_types": ["modal", "title_change"], "timeout": 8})
     """
     merged: dict[str, Any] = {}
     if args_json:

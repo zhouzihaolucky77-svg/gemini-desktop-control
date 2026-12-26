@@ -41,10 +41,66 @@ _UIA_COLORS = [
     (16, 185, 129),   # Emerald
 ]
 _OCR_COLOR = (236, 72, 153)  # Magenta-Pink for self-drawn OCR tokens
+_ICON_COLOR = (245, 158, 11)   # Amber-Gold for local icon-detector tokens
 
 # Per-HWND snapshot registry: hwnd -> {ts, state_hash, win_rect, tokens: {ref: entry}, by_stable: {sid: entry}}
 _SNAPSHOTS: dict[int, dict[str, Any]] = {}
+_EXTERNAL_SNAPSHOTS: dict[str, dict[str, Any]] = {}
 _LAST_HWND: int = 0
+_LAST_EXT_KEY: str = ""
+
+
+def register_external_tokens(
+    source_key: int | str,
+    entries: list[dict[str, Any]],
+    title: str = "",
+    win_rect: Optional[list[int]] = None,
+    state_hash: str = "",
+    merge_into_hwnd: bool = False,
+) -> None:
+    """Register CDP (`c*`) or Icon-Detector (`i*`) ElementIR tokens so core `act_element(ref=...)` works seamlessly!"""
+    global _LAST_HWND, _LAST_EXT_KEY
+    if merge_into_hwnd and isinstance(source_key, int) and source_key > 0:
+        snap = _SNAPSHOTS.get(source_key)
+        if snap is None:
+            snap = {
+                "ts": time.time(),
+                "hwnd": source_key,
+                "title": title,
+                "state_hash": state_hash,
+                "win_rect": list(win_rect or [0, 0, 0, 0]),
+                "tokens": {},
+                "by_stable": {},
+                "status_texts": [],
+            }
+            _SNAPSHOTS[source_key] = snap
+        for e in entries:
+            snap["tokens"][e["ref"]] = e
+            snap["by_stable"][e["stable_id"]] = e
+        snap["ts"] = time.time()
+        _LAST_HWND = source_key
+        return
+
+    skey = str(source_key)
+    _EXTERNAL_SNAPSHOTS[skey] = {
+        "ts": time.time(),
+        "source_key": skey,
+        "title": title,
+        "state_hash": state_hash,
+        "tokens": {e["ref"]: e for e in entries},
+        "by_stable": {e["stable_id"]: e for e in entries},
+    }
+    _LAST_EXT_KEY = skey
+
+
+def get_known_element_boxes(hwnd: int, max_age_sec: float = 6.0) -> list[list[int]]:
+    snap = _SNAPSHOTS.get(int(hwnd or 0))
+    if not snap or (time.time() - float(snap.get("ts") or 0.0)) > max_age_sec:
+        return []
+    return [
+        e["rect"] for e in (snap.get("tokens") or {}).values()
+        if e.get("source") in ("uia", "winrt_ocr") and e.get("rect")
+    ]
 
 
 def _make_stable_id(ctype: str, auto_id: str, name: str, rel_cx: float, rel_cy: float) -> str:
@@ -127,6 +183,7 @@ def observe_window_state(
     hwnd: int,
     save_path: str = "",
     include_ocr: str = "auto",
+    include_icons: str = "off",
     include_screenshot: bool = True,
     diff_only: bool = False,
     max_elements: int = 75,
@@ -322,6 +379,33 @@ def observe_window_state(
                 ir_elements.append(ir_o)
                 entries.append(ir_o.to_dict(include_ctrl=True))
 
+    # 2b. Optional Lightweight Local Icon Detector Fusion (runs on ALREADY pixel-masked image!)
+    icon_mode = (include_icons or "off").strip().lower()
+    icon_ran = False
+    icon_added = 0
+    if img is not None and (icon_mode == "always" or (icon_mode == "auto" and uia_count < 12)):
+        try:
+            import icon_detector
+            icon_ran = True
+            known_boxes = [e["rect"] for e in entries if e.get("rect")]
+            ires = icon_detector.detect_window_icons(
+                img=img,
+                offset_x=wl,
+                offset_y=wt,
+                hwnd=hwnd,
+                exclude_boxes=known_boxes,
+                blind_spots_only=True,
+                max_icons=28,
+            )
+            if ires.get("ok"):
+                for ic in (ires.get("icons") or []):
+                    if len(entries) >= max_elements + 50:
+                        break
+                    icon_added += 1
+                    entries.append(ic)
+        except Exception:
+            pass
+
     # 3. Compute State Hash & Semantic Delta Diff against prior snapshot of this HWND
     prev_snap = _SNAPSHOTS.get(hwnd)
     status_sig = "|".join(f"{s['automation_id']}={s['text']}" for s in status_texts)
@@ -344,7 +428,12 @@ def observe_window_state(
         draw = ImageDraw.Draw(canvas)
         font = vision_tools._load_badge_font(12)
         for idx, e in enumerate(entries):
-            col = _OCR_COLOR if e["source"] == "winrt_ocr" else _UIA_COLORS[idx % len(_UIA_COLORS)]
+            if e["source"] == "winrt_ocr":
+                col = _OCR_COLOR
+            elif str(e["source"]).startswith("icon_"):
+                col = _ICON_COLOR
+            else:
+                col = _UIA_COLORS[idx % len(_UIA_COLORS)]
             rx1 = max(0, e["rect"][0] - wl)
             ry1 = max(0, e["rect"][1] - wt)
             rx2 = min(canvas.width - 1, e["rect"][2] - wl)
@@ -413,6 +502,8 @@ def observe_window_state(
         "uia_count": uia_count,
         "ocr_ran": ocr_ran,
         "ocr_count": ocr_added,
+        "icon_ran": icon_ran,
+        "icon_count": icon_added,
         "total_tokens": len(entries),
         "status_texts": status_texts,
         "modal_blocker": native_bridge.detect_modal_blocker(hwnd),
@@ -448,6 +539,20 @@ def resolve_token(ref: str, hwnd: int = 0) -> tuple[Optional[dict[str, Any]], in
             return snap["tokens"][key], h
         if key in snap["by_stable"]:
             return snap["by_stable"][key], h
+
+    # Fallback: search external registries (e.g. Tier 0.5 CDP `c*` tokens)
+    ext_keys = []
+    if _LAST_EXT_KEY and _LAST_EXT_KEY in _EXTERNAL_SNAPSHOTS:
+        ext_keys.append(_LAST_EXT_KEY)
+    for k in _EXTERNAL_SNAPSHOTS:
+        if k not in ext_keys:
+            ext_keys.append(k)
+    for k in ext_keys:
+        esnap = _EXTERNAL_SNAPSHOTS[k]
+        if key in esnap["tokens"]:
+            return esnap["tokens"][key], 0
+        if key in esnap["by_stable"]:
+            return esnap["by_stable"][key], 0
     return None, 0
 
 
@@ -559,8 +664,21 @@ def execute_token_action(
     if entry is None:
         return {
             "ok": False,
-            "error": f"Token '{ref}' not found in live registry. Call observe_window() first.",
+            "error": f"Token '{ref}' not found in live registry. Call observe_window() or cdp_observe() first.",
         }
+
+    # Tier 0.5 CDP unified dispatch: `act_element(ref="c3", ...)` routes straight to CDP bridge!
+    if entry.get("source") == "cdp":
+        import cdp_bridge
+        extra = entry.get("extra") or {}
+        return cdp_bridge.act_cdp_target(
+            action=action,
+            ref=entry["ref"],
+            value="" if value is None else str(value),
+            target=str(extra.get("cdp_target_id") or ""),
+            port=int(extra.get("cdp_port") or 0),
+            confirm_destructive=confirm_destructive,
+        )
 
     target_hwnd = snap_hwnd or entry.get("hwnd", 0)
     cx, cy = entry["center"]

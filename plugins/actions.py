@@ -57,7 +57,7 @@ def register(registry: Any, ctx: Any) -> None:
             blocked = ctx.enforce_privacy(hwnd=eff_hwnd)
             if blocked:
                 return blocked
-        if entry is not None:
+        if entry is not None and entry.get("source") != "cdp":
             cx, cy = entry["center"]
             ctx.bind_overlay_hwnd(eff_hwnd, f"后台操控 [{entry['ref']}] {action} · {entry['name'][:16]}")
             ctx.overlay.glide_cursor(cx, cy, click_ripple=(action in ("click", "invoke", "toggle", "select")), duration=0.22)

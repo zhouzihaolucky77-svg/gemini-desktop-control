@@ -12,6 +12,7 @@ import win32gui
 
 import bg_driver
 from kernel import privacy_guard
+from kernel.event_bus import EVENT_BUS
 import native_bridge
 import pro_input
 import state_engine
@@ -22,16 +23,18 @@ def register(registry: Any, ctx: Any) -> None:
     def observe_window(
         title_keyword: str = "",
         include_ocr: str = "auto",
+        include_icons: str = "off",
         include_screenshot: bool = True,
         diff_only: bool = False,
         max_elements: int = 75,
         max_width: int = 1440,
         ocr_lang: str = "zh-Hans-CN",
     ) -> dict:
-        """[v7.0 ElementIR] Single-call atomic observation: PrintWindow (occlusion-free) + UIA 7-Pattern Tree +
-        Auto Offline WinRT OCR + Capture-Layer Privacy Blacklist/Pixel Redaction + Unified ElementIR Tokens + Semantic Delta Diff!
+        """[v7.5 ElementIR] Single-call atomic observation: PrintWindow (occlusion-free) + UIA 7-Pattern Tree +
+        Auto Offline WinRT OCR + Optional Local Icon Detector (`include_icons='off'|'auto'|'always'`) +
+        Capture-Layer Privacy Guard + Unified ElementIR Tokens (`e*`/`o*`/`i*`) + Semantic Delta Diff!
 
-        Use returned `ref` tokens (`e4`, `o2`, or 8-char `stable_id`) directly with `act_element(...)`.
+        Use returned `ref` tokens (`e4`, `o2`, `i1`, or 8-char `stable_id`) directly with `act_element(...)`.
         Set `diff_only=True` after an action to get ONLY changed/added elements and save 60-91% tokens!
         """
         ab = ctx.overlay.is_aborted(auto_clear_stale=True)
@@ -52,6 +55,7 @@ def register(registry: Any, ctx: Any) -> None:
             hwnd=hwnd,
             save_path=save_path,
             include_ocr=include_ocr,
+            include_icons=include_icons,
             include_screenshot=include_screenshot,
             diff_only=diff_only,
             max_elements=max(10, min(120, int(max_elements))),
@@ -86,15 +90,39 @@ def register(registry: Any, ctx: Any) -> None:
         deadline = t0 + max(1.0, min(30.0, float(timeout)))
         prev_img, (wl, wt, _, _), _ = vision_tools.capture_window_image(hwnd)
         stable_since: Optional[float] = None
+        if not EVENT_BUS.is_running():
+            EVENT_BUS.start()
+        ev_cursor = EVENT_BUS.current_seq()
 
         while time.time() < deadline:
-            if ctx.overlay.sleep_abortable(0.25):
-                return {"ok": False, "aborted": True}
-
             if expect_modal:
                 m = native_bridge.detect_modal_blocker(hwnd)
                 if m.get("blocked"):
                     return {"ok": True, "reason": "modal_appeared", "elapsed_sec": round(time.time() - t0, 2), "modal": m}
+                # Event-driven wait for modal/dialog creation (0% CPU instead of blind 250ms polling)
+                ev_w = EVENT_BUS.wait_event(
+                    hwnd=0,
+                    event_types=["modal"],
+                    timeout=min(0.65, max(0.08, deadline - time.time())),
+                    since_seq=ev_cursor,
+                    abort_fn=ctx.overlay.is_aborted,
+                )
+                if ev_w.get("aborted"):
+                    return {"ok": False, "aborted": True}
+                ev_cursor = int(ev_w.get("next_seq") or ev_cursor)
+                if ev_w.get("triggered"):
+                    m2 = native_bridge.detect_modal_blocker(hwnd)
+                    if m2.get("blocked"):
+                        return {
+                            "ok": True,
+                            "reason": "modal_appeared_via_winevent",
+                            "elapsed_sec": round(time.time() - t0, 2),
+                            "modal": m2,
+                            "trigger_event": ev_w.get("event"),
+                        }
+            else:
+                if ctx.overlay.sleep_abortable(0.25):
+                    return {"ok": False, "aborted": True}
 
             cur_img, (wl, wt, _, _), _ = vision_tools.capture_window_image(hwnd)
             if cur_img is not None and prev_img is not None:
@@ -410,7 +438,9 @@ def register(registry: Any, ctx: Any) -> None:
         poll_interval: float = 0.45,
         include_ocr: str = "never",
     ) -> dict:
-        """Wait for semantic ElementIR UI state mutation (even on occluded windows!) and return exact element delta."""
+        """[v7.5 Event-Driven] Wait for semantic ElementIR UI mutation via Win32 SetWinEventHook
+        (0% busy-wait polling; wakes in <5ms on native/Electron UI changes, with 2.2s gentle fallback for self-drawn DX/Canvas).
+        """
         ab = ctx.overlay.is_aborted()
         if ab:
             return ab
@@ -421,6 +451,10 @@ def register(registry: Any, ctx: Any) -> None:
         if blocked:
             return blocked
 
+        if not EVENT_BUS.is_running():
+            EVENT_BUS.start()
+        ev_cursor = EVENT_BUS.current_seq()
+
         base = state_engine.observe_window_state(hwnd=hwnd, include_ocr=include_ocr, include_screenshot=False)
         if not base.get("ok"):
             return base
@@ -428,22 +462,55 @@ def register(registry: Any, ctx: Any) -> None:
 
         t0 = time.time()
         deadline = t0 + max(0.8, min(25.0, float(timeout)))
-        interval = max(0.20, min(1.5, float(poll_interval)))
+        # Gentle fallback ceiling for self-drawn DirectX/Canvas apps that emit zero WinEvents
+        fallback_slice = max(0.8, min(2.4, float(poll_interval) * 3.0))
+        uia_scans = 0
+        event_wakes = 0
 
         while time.time() < deadline:
-            if ctx.overlay.sleep_abortable(interval):
+            rem = deadline - time.time()
+            if rem <= 0:
+                break
+            ev_res = EVENT_BUS.wait_event(
+                hwnd=hwnd,
+                event_types=["ui_mutation"],
+                timeout=min(rem, fallback_slice),
+                since_seq=ev_cursor,
+                abort_fn=ctx.overlay.is_aborted,
+            )
+            if ev_res.get("aborted"):
                 return {"ok": False, "aborted": True}
+            ev_cursor = int(ev_res.get("next_seq") or ev_cursor)
+            if ev_res.get("triggered"):
+                event_wakes += 1
+                # Tiny coalesce window so rapid bursts (e.g. multiple controls updating) batch into 1 UIA scan
+                if ctx.overlay.sleep_abortable(0.05):
+                    return {"ok": False, "aborted": True}
+
+            uia_scans += 1
             cur = state_engine.observe_window_state(hwnd=hwnd, include_ocr=include_ocr, include_screenshot=False, diff_only=True)
             if cur.get("ok") and cur.get("state_hash") != base_hash:
                 return {
                     "ok": True,
                     "changed": True,
+                    "delivery": "winevent_driven" if ev_res.get("triggered") else "fallback_heartbeat",
+                    "trigger_event": ev_res.get("event") if ev_res.get("triggered") else None,
+                    "event_wakes": event_wakes,
+                    "uia_scans": uia_scans,
                     "elapsed_sec": round(time.time() - t0, 2),
                     "state_hash": cur["state_hash"],
                     "delta": cur["delta"],
                     "markdown_diff": cur["markdown_tree"],
                 }
-        return {"ok": True, "changed": False, "elapsed_sec": round(time.time() - t0, 2), "state_hash": base_hash}
+        return {
+            "ok": True,
+            "changed": False,
+            "delivery": "winevent_driven",
+            "event_wakes": event_wakes,
+            "uia_scans": uia_scans,
+            "elapsed_sec": round(time.time() - t0, 2),
+            "state_hash": base_hash,
+        }
 
     def wait_for_change(
         title_keyword: str = "",
