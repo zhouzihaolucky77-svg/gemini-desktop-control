@@ -1118,6 +1118,9 @@ def run_overlay(state_file: str, abort_file: str):
         except Exception:
             pass
 
+    dialog_lock_file = os.path.join(os.path.dirname(os.path.abspath(abort_file)), "dialog_active.lock")
+    dialog_esc_grace_until = 0.0
+
     try:
         while True:
             t_frame_start = time.perf_counter()
@@ -1126,14 +1129,19 @@ def run_overlay(state_file: str, abort_file: str):
 
             win32gui.PumpWaitingMessages()
 
-            # Instant global ESC kill switch
+            # Instant global ESC kill switch — suspended while a HITL decision dialog owns ESC!
             if win32api.GetAsyncKeyState(win32con.VK_ESCAPE) & 0x8000:
-                try:
-                    with open(abort_file, "w", encoding="utf-8") as f:
-                        json.dump({"aborted": True, "ts": time.time(), "reason": "User pressed ESC"}, f)
-                except Exception:
+                if os.path.exists(dialog_lock_file):
+                    dialog_esc_grace_until = t_frame_start + 0.45
+                elif t_frame_start < dialog_esc_grace_until:
                     pass
-                break
+                else:
+                    try:
+                        with open(abort_file, "w", encoding="utf-8") as f:
+                            json.dump({"aborted": True, "ts": time.time(), "reason": "User pressed ESC"}, f)
+                    except Exception:
+                        pass
+                    break
 
             # 1. Drain all pending UDP state packets (0.04ms)
             while True:
