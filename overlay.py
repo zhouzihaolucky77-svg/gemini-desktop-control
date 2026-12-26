@@ -21,6 +21,7 @@ import math
 import os
 import socket
 import sys
+import threading
 import time
 
 import numpy as np
@@ -918,6 +919,190 @@ def _union_rects(rects: list[tuple[int, int, int, int]]) -> tuple[int, int, int,
     return (x1, y1, x2, y2)
 
 
+def build_pip_card_sprite(
+    thumb_img: Image.Image | None,
+    title: str,
+    step_badge: str,
+    progress: float,
+    handoff_mode: str,
+    countdown: float,
+    fps_val: float,
+    light_mode: bool,
+    privacy_locked: bool,
+    font_main,
+    font_small,
+    card_w: int = 316,
+    card_h: int = 218,
+) -> tuple[np.ndarray, int, int]:
+    """Render a frosted Liquid-Glass Corner PiP Monitor sprite (premultiplied BGRA) with live preview,
+    Co-Pilot Handoff status badge ('一碰即停 / 松手续跑'), and task_scratchpad progress bar!
+    """
+    pad = 12
+    cw = max(240, min(480, int(card_w)))
+    ch = max(168, min(340, int(card_h)))
+    total_w = cw + pad * 2
+    total_h = ch + pad * 2
+
+    im = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+    # Soft drop shadow
+    sh_im = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+    sh_d = ImageDraw.Draw(sh_im)
+    sh_d.rounded_rectangle([pad + 1, pad + 3, pad + cw + 1, pad + ch + 3], radius=14, fill=(8, 12, 24, 105))
+    sh_im = sh_im.filter(ImageFilter.GaussianBlur(radius=6))
+    im.alpha_composite(sh_im)
+
+    draw = ImageDraw.Draw(im)
+    x0, y0, x1, y1 = pad, pad, pad + cw, pad + ch
+
+    # Semantic accent palette matching live state
+    if privacy_locked:
+        accent = (244, 63, 94)      # Crimson privacy shield
+        dot_txt = "PRIVACY SHIELD"
+    elif handoff_mode in ("human_paused", "manual_paused"):
+        accent = (245, 158, 11)     # Amber-Gold "一碰即停"
+        dot_txt = "|| 主人接管中"
+    elif handoff_mode == "resume_countdown":
+        accent = (16, 185, 129)     # Emerald "松手续跑倒计时"
+        dot_txt = f"▶ {max(0.0, countdown):.1f}s 续跑"
+    elif handoff_mode == "resumed":
+        accent = (16, 185, 129)
+        dot_txt = "▶ 已丝滑续跑"
+    else:
+        accent = (56, 189, 248)     # Aurora Cyan live feed
+        dot_txt = f"LIVE {fps_val:.1f}FPS"
+
+    bg_fill = (248, 250, 255, 236) if light_mode else (15, 20, 34, 236)
+    fg_main = (15, 23, 42, 255) if light_mode else (241, 245, 249, 255)
+    fg_sub = (71, 85, 105, 255) if light_mode else (148, 163, 184, 255)
+    inner_bg = (226, 232, 240, 255) if light_mode else (9, 13, 24, 255)
+
+    draw.rounded_rectangle([x0, y0, x1, y1], radius=13, fill=bg_fill, outline=(*accent, 215), width=2)
+
+    # Header bar (28px)
+    hdr_h = 28
+    draw.ellipse([x0 + 10, y0 + 9, x0 + 19, y0 + 18], fill=(*accent, 255))
+    draw.text((x0 + 24, y0 + 6), dot_txt, fill=(*accent, 255), font=font_small)
+    win_lbl = (title or "后台作业窗口")[:16]
+    draw.text((x0 + 124, y0 + 6), win_lbl, fill=fg_main, font=font_small)
+
+    # Live thumbnail viewport
+    vx0, vy0 = x0 + 8, y0 + hdr_h + 2
+    vx1, vy1 = x1 - 8, y1 - 30
+    vw, vh = max(20, vx1 - vx0), max(20, vy1 - vy0)
+    draw.rounded_rectangle([vx0, vy0, vx1, vy1], radius=8, fill=inner_bg)
+
+    if privacy_locked:
+        draw.rounded_rectangle([vx0 + 16, vy0 + vh // 2 - 22, vx1 - 16, vy0 + vh // 2 + 22], radius=8, fill=(30, 12, 24, 235), outline=(244, 63, 94, 240), width=1)
+        lock_msg = "隐私窗口已自动遮罩"
+        bb = draw.textbbox((0, 0), lock_msg, font=font_main)
+        tw_m, th_m = bb[2] - bb[0], bb[3] - bb[1]
+        draw.text((vx0 + (vw - tw_m) // 2, vy0 + (vh - th_m) // 2 - 1), lock_msg, fill=(254, 205, 211, 255), font=font_main)
+    elif thumb_img is not None:
+        tw, th_i = thumb_img.size
+        scale = min(vw / float(max(1, tw)), vh / float(max(1, th_i)))
+        nw, nh = max(8, int(round(tw * scale))), max(8, int(round(th_i * scale)))
+        rs = thumb_img.resize((nw, nh), Image.Resampling.LANCZOS).convert("RGBA")
+        # Rounded mask inside viewport
+        ox = vx0 + (vw - nw) // 2
+        oy = vy0 + (vh - nh) // 2
+        rmask = Image.new("L", (nw, nh), 0)
+        ImageDraw.Draw(rmask).rounded_rectangle([0, 0, nw - 1, nh - 1], radius=6, fill=255)
+        im.paste(rs, (ox, oy), rmask)
+        # Subtle amber translucent veil when human paused so status is unmistakable
+        if handoff_mode in ("human_paused", "manual_paused"):
+            veil = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+            ImageDraw.Draw(veil).rounded_rectangle([vx0, vy0, vx1, vy1], radius=8, fill=(245, 158, 11, 34))
+            im.alpha_composite(veil)
+    else:
+        draw.text((vx0 + 62, vy0 + vh // 2 - 8), "等待后台画面帧…", fill=fg_sub, font=font_small)
+
+    draw.rounded_rectangle([vx0, vy0, vx1, vy1], radius=8, outline=(148, 163, 184, 90), width=1)
+
+    # Footer bar (24px): scratchpad step badge + sleek progress bar
+    fy = y1 - 24
+    foot_txt = (step_badge or "玻璃盒监控中 · ESC 随时急停")[:30]
+    draw.text((x0 + 10, fy + 2), foot_txt, fill=fg_sub, font=font_small)
+    if 0.0 <= progress <= 1.0:
+        pb_x0, pb_x1 = x0 + 10, x1 - 10
+        pb_y = y1 - 5
+        draw.rounded_rectangle([pb_x0, pb_y - 2, pb_x1, pb_y + 1], radius=2, fill=(148, 163, 184, 70))
+        fill_w = max(4, int((pb_x1 - pb_x0) * progress))
+        draw.rounded_rectangle([pb_x0, pb_y - 2, pb_x0 + fill_w, pb_y + 1], radius=2, fill=(*accent, 240))
+
+    return pil_to_pbgra(im), total_w, total_h
+
+
+class _PiPCaptureWorker:
+    """Low-FPS (2-6 FPS) background PrintWindow capturer for the Corner Glass-Box PiP Monitor.
+
+    Runs only when `enabled=True` & a target HWND is bound; enforces capture-layer privacy_guard!
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._stop_ev = threading.Event()
+        self._enabled = False
+        self._target_hwnd = 0
+        self._fps = 3.5
+        self._frame_seq = 0
+        self._thumb: Image.Image | None = None
+        self._privacy_locked = False
+        self._title = ""
+        self._thread = threading.Thread(target=self._loop, name="OverlayPiPCapture", daemon=True)
+        self._thread.start()
+
+    def configure(self, enabled: bool, target_hwnd: int, fps: float = 3.5) -> None:
+        with self._lock:
+            self._enabled = bool(enabled)
+            self._target_hwnd = int(target_hwnd or 0)
+            self._fps = max(1.0, min(6.0, float(fps or 3.5)))
+            if not self._enabled:
+                self._thumb = None
+
+    def latest(self) -> tuple[int, Image.Image | None, bool, str]:
+        with self._lock:
+            return self._frame_seq, self._thumb, self._privacy_locked, self._title
+
+    def stop(self) -> None:
+        self._stop_ev.set()
+
+    def _loop(self) -> None:
+        import vision_tools as _vt
+        while not self._stop_ev.is_set():
+            with self._lock:
+                en = self._enabled
+                th = self._target_hwnd
+                fps = self._fps
+            if not en or not th:
+                self._stop_ev.wait(0.20)
+                continue
+            t0 = time.perf_counter()
+            try:
+                if win32gui.IsWindow(th):
+                    title = (win32gui.GetWindowText(th) or "").strip()
+                    img, _, mode = _vt.capture_window_image(th)
+                    if str(mode).startswith("privacy_blocked"):
+                        with self._lock:
+                            self._thumb = None
+                            self._privacy_locked = True
+                            self._title = "[隐私保护]"
+                            self._frame_seq += 1
+                    elif img is not None:
+                        tw, th_i = img.size
+                        scale = min(320.0 / max(1, tw), 180.0 / max(1, th_i))
+                        thumb = img.resize((max(16, int(tw * scale)), max(16, int(th_i * scale))), Image.Resampling.BILINEAR)
+                        with self._lock:
+                            self._thumb = thumb
+                            self._privacy_locked = False
+                            self._title = title[:24]
+                            self._frame_seq += 1
+            except Exception:
+                pass
+            dt = time.perf_counter() - t0
+            sleep_s = max(0.05, (1.0 / fps) - dt)
+            self._stop_ev.wait(sleep_s)
+
+
 def run_overlay(state_file: str, abort_file: str):
     if winmm is not None:
         try:
@@ -994,8 +1179,18 @@ def run_overlay(state_file: str, abort_file: str):
         "click_ts": 0.0,
         "click_pos": None,
         "ime": None,
+        "pip": {"enabled": False, "corner": "bottom_right", "fps": 3.5, "width": 316, "height": 218},
+        "handoff": {"mode": "running", "countdown": -1.0},
+        "step_badge": "",
         "quit": False,
     }
+    pip_worker = _PiPCaptureWorker()
+    pip_cache = None
+    last_pip_key = None
+    last_pip_draw_pos = (0, 0)
+    pip_alpha = 0.0
+    pip_near_mouse = False
+    pip_hover_check_frame = -100
     last_mtime = 0.0
     cur_x, cur_y = sw / 2.0, sh / 2.0
     cur_vx, cur_vy = 0.0, 0.0
@@ -1371,6 +1566,56 @@ def run_overlay(state_file: str, abort_file: str):
             pill_alpha += (tgt_pa - pill_alpha) * min(1.0, dt * 10.0)
             blit_over(surface.arr, p_arr, px, py, opacity=pill_alpha, dirty_list=curr_dirty)
 
+            # 13. Glass-Box Corner Low-FPS Picture-in-Picture Monitor (v8.0, drawn AFTER occlusion clipping!)
+            pip_cfg = state.get("pip") if isinstance(state.get("pip"), dict) else {}
+            pip_en = bool(pip_cfg.get("enabled", False))
+            pip_fps = float(pip_cfg.get("fps") or 3.5)
+            pip_worker.configure(pip_en, th, fps=pip_fps)
+            if pip_en and (th > 0 or pip_cfg.get("always_show")):
+                fseq, pthumb, plocked, ptitle = pip_worker.latest()
+                ho = state.get("handoff") if isinstance(state.get("handoff"), dict) else {}
+                ho_mode = str(ho.get("mode") or "running")
+                ho_cd = float(ho.get("countdown") if ho.get("countdown") is not None else -1.0)
+                sbadge = str(state.get("step_badge") or status_str)
+                cw_req = int(pip_cfg.get("width") or 316)
+                ch_req = int(pip_cfg.get("height") or 218)
+                corner = str(pip_cfg.get("corner") or "bottom_right").lower()
+                pip_key = (fseq, ptitle, sbadge, round(prog_val, 2), ho_mode, round(ho_cd, 1), light_mode, plocked, cw_req, ch_req)
+                if pip_key != last_pip_key or pip_cache is None:
+                    pip_cache = build_pip_card_sprite(
+                        pthumb, ptitle, sbadge, prog_val, ho_mode, ho_cd, pip_fps,
+                        light_mode, plocked, font_pill, font_ime_small, card_w=cw_req, card_h=ch_req,
+                    )
+                    last_pip_key = pip_key
+                pip_arr, pip_tw, pip_th = pip_cache
+                if corner == "top_right":
+                    pip_x, pip_y = sw - pip_tw - 14, 52
+                elif corner == "bottom_left":
+                    pip_x, pip_y = 14, sh - pip_th - 54
+                elif corner == "top_left":
+                    pip_x, pip_y = 14, 52
+                else:
+                    pip_x, pip_y = sw - pip_tw - 14, sh - pip_th - 54
+
+                if (frame_idx - pip_hover_check_frame) >= max(4, target_fps // 25):
+                    pip_hover_check_frame = frame_idx
+                    try:
+                        mx, my = win32api.GetCursorPos()
+                        pip_near_mouse = (pip_x <= mx <= pip_x + pip_tw) and (pip_y <= my <= pip_y + pip_th)
+                    except Exception:
+                        pip_near_mouse = False
+                tgt_pip_a = 0.18 if pip_near_mouse else 0.96
+                pip_alpha += (tgt_pip_a - pip_alpha) * min(1.0, dt * 8.0)
+                last_pip_draw_pos = (pip_x, pip_y)
+                blit_over(surface.arr, pip_arr, pip_x, pip_y, opacity=pip_alpha, dirty_list=curr_dirty)
+            else:
+                pip_alpha = max(0.0, pip_alpha - dt * 7.0)
+                if pip_alpha > 0.02 and pip_cache is not None:
+                    blit_over(surface.arr, pip_cache[0], last_pip_draw_pos[0], last_pip_draw_pos[1], opacity=pip_alpha, dirty_list=curr_dirty)
+                elif pip_alpha <= 0.02:
+                    pip_cache = None
+                    last_pip_key = None
+
             # Present only the tight union of (prev_dirty + curr_dirty) via UpdateLayeredWindowIndirect!
             present_dirty = _union_rects(prev_dirty + curr_dirty)
             prev_dirty = curr_dirty
@@ -1390,6 +1635,7 @@ def run_overlay(state_file: str, abort_file: str):
                 while time.perf_counter() < next_frame_t:
                     pass
     finally:
+        pip_worker.stop()
         if winmm is not None:
             try:
                 winmm.timeEndPeriod(1)

@@ -26,6 +26,7 @@ import win32process
 
 import bg_driver
 from kernel import privacy_guard
+from kernel.copilot_handoff import CopilotHandoffManager
 from kernel.event_bus import EVENT_BUS
 import pro_input
 from renderer.overlay_client import OverlayClient
@@ -59,6 +60,7 @@ class RuntimeContext:
         self.max_cached_shots = MAX_CACHED_SHOTS
         self.bound_hwnd: int = 0
         self.overlay = OverlayClient(base_dir=self.base_dir, shot_dir=self.shot_dir)
+        self.handoff = CopilotHandoffManager()
         self.registry: Any = None  # attached by microkernel bootstrap
         EVENT_BUS.add_listener(self._on_bound_window_event)
 
@@ -187,11 +189,24 @@ class RuntimeContext:
         win32gui.EnumWindows(enum_cb, None)
         return results[:max_items]
 
+    _WIN_ALIASES: dict[str, tuple[str, ...]] = {
+        "记事本": ("记事本", "notepad"),
+        "计算器": ("计算器", "calculator", "calc"),
+        "画图": ("画图", "mspaint", "paint"),
+        "资源管理器": ("文件资源管理器", "资源管理器", "cabinetwclass", "explorer.exe"),
+        "浏览器": ("edge", "msedge", "chrome", "firefox"),
+    }
+
     def find_window(self, title_keyword: str) -> Optional[dict[str, Any]]:
-        kw = (title_keyword or "").lower()
-        for w in self.list_windows_raw(80):
-            if kw in w["title"].lower() or kw in w["class_name"].lower() or kw in w.get("process_name", "").lower():
-                return w
+        kw = (title_keyword or "").strip().lower()
+        if not kw:
+            return None
+        probes = self._WIN_ALIASES.get(kw, (kw,))
+        wins = self.list_windows_raw(80)
+        for p in probes:
+            for w in wins:
+                if p in w["title"].lower() or p in w["class_name"].lower() or p in w.get("process_name", "").lower():
+                    return w
         return None
 
     def resolve_target_hwnd(self, title_keyword: str = "") -> int:
@@ -260,6 +275,16 @@ class RuntimeContext:
             return int(root or pt_hwnd) == int(self.bound_hwnd)
         except Exception:
             return False
+
+    def check_copilot_handoff(self, bound_hwnd: int = 0, simulate_touch_sec: float = 0.0) -> dict[str, Any]:
+        """Glass-Box 'Touch-to-Pause / Release-to-Resume' Co-Pilot check between steps/phrases."""
+        hwnd = int(bound_hwnd or self.bound_hwnd or 0)
+        return self.handoff.checkpoint_and_wait(
+            bound_hwnd=hwnd,
+            overlay=self.overlay,
+            abort_fn=self.overlay.is_aborted,
+            simulate_touch_sec=simulate_touch_sec,
+        )
 
     def check_human_yield(self, prev_mouse: tuple[int, int] | None, yield_sec: float = 1.4) -> tuple[bool, tuple[int, int]]:
         try:

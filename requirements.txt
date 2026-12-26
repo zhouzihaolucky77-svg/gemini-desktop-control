@@ -9,7 +9,10 @@ uiautomation>=2.0.18
 pypinyin>=0.51.0
 jieba>=0.42.1
 websocket-client>=1.8.0
+httpx>=0.27.0
 # Optional plugin: icon_vision (local textless icon detector; skip or set DESKTOP_CONTROL_DISABLE_ICON_VISION=1)
 opencv-python-headless>=4.10.0
+# Optional S2 Cloud Flash-Lite Big-Small Model Synergy sidecar (`gemini-3.5-flash-lite`)
+google-genai>=1.0.0
 # Optional neural icon detector backend (drop models/icon_detect.onnx to auto-activate)
 # onnxruntime>=1.19.0

@@ -384,6 +384,15 @@ def register(registry: Any, ctx: Any) -> None:
                         "typed_chars": done_chars, "total_chars": total_chars,
                     }
 
+                # v8.0 Glass-Box "Touch-to-Pause / Release-to-Resume" Co-Pilot check between phrases!
+                if hwnd and ctx.handoff.enabled:
+                    ho = ctx.check_copilot_handoff(bound_hwnd=hwnd)
+                    if ho.get("aborted"):
+                        return {
+                            "ok": False, "aborted": True, "reason": "User pressed ESC during handoff",
+                            "typed_chars": done_chars, "total_chars": total_chars,
+                        }
+
                 if kind == "zh":
                     en_preview_buf = ""
                     syls = typing_engine.phrase_syllables(val)

@@ -10,22 +10,32 @@ import win32gui
 
 from kernel import privacy_guard
 from kernel.event_bus import EVENT_BUS
+from memory.scratchpad import SCRATCHPAD
+from memory.skill_macros import SKILL_MACROS
+from synergy import fast_verifier
 import native_bridge
 import vision_tools
 
 
 def register(registry: Any, ctx: Any) -> None:
-    def start_session(status: str = "Gemini 正在协助操控窗口") -> dict:
-        """Start standalone 140FPS Aurora overlay renderer daemon & Win32 SetWinEventHook bus (press ESC anytime to stop)."""
+    def start_session(
+        status: str = "Gemini 正在协助操控窗口",
+        enable_pip: bool = False,
+        pip_corner: str = "bottom_right",
+    ) -> dict:
+        """Start standalone 140FPS Aurora overlay renderer daemon, Win32 SetWinEventHook bus & optional Glass-Box PiP."""
         ctx.overlay.clear_abort_flag()
         pruned = ctx.prune_shot_dir()
         EVENT_BUS.start()
         ctx.ensure_overlay(status)
+        if enable_pip:
+            ctx.overlay.set_pip(enabled=True, corner=pip_corner, always_show=True)
         return {
             "ok": True,
             "overlay": "started",
             "status": status,
             "pruned_old_shots": pruned,
+            "pip": dict(ctx.overlay.state.get("pip") or {}),
             "renderer": ctx.overlay.status_dict(),
             "event_bus": EVENT_BUS.status(),
         }
@@ -36,12 +46,13 @@ def register(registry: Any, ctx: Any) -> None:
         return {"ok": True, "overlay": "stopped"}
 
     def desktop_info() -> dict:
-        """Get v7.5 Golden Channels microkernel telemetry: screen, renderer, WinEvent bus, tool groups & privacy policy."""
+        """Get v8.0 Glass-Box & Muscle Memory microkernel telemetry: screen, renderer, PiP, handoff, scratchpad, macros & synergy."""
         w, h = pyautogui.size()
         mx, my = pyautogui.position()
+        sp = SCRATCHPAD.read()
         return {
-            "version": "v7.5-golden-channels",
-            "architecture": "microkernel+plugins+standalone_renderer+element_ir+capture_privacy+cdp+fast_lane+winevent+icon_vision",
+            "version": "v8.0-glass-box-muscle-memory",
+            "architecture": "microkernel+13_plugins+standalone_140fps_pip+element_ir+capture_privacy+golden_channels+handoff+muscle_memory+synergy",
             "screen_width": w,
             "screen_height": h,
             "user_mouse": [mx, my],
@@ -53,7 +64,12 @@ def register(registry: Any, ctx: Any) -> None:
             "cached_shots": ctx.count_cached_shots(),
             "max_cached_shots": ctx.max_cached_shots,
             "renderer": ctx.overlay.status_dict(),
+            "pip": dict(ctx.overlay.state.get("pip") or {}),
+            "handoff": ctx.handoff.status(),
             "event_bus": EVENT_BUS.status(),
+            "scratchpad": sp["summary"],
+            "saved_macros": len(SKILL_MACROS.list_macros()),
+            "synergy": fast_verifier.SYNERGY_STATS.snapshot(),
             "registry": ctx.registry.stats() if ctx.registry else {},
             "privacy_guard": {
                 "active": True,

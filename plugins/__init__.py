@@ -1,10 +1,23 @@
-"""Microkernel plugin loader (desktop-control v7.5 Golden Channels)."""
+"""Microkernel plugin loader (desktop-control v8.0 Glass-Box & Muscle Memory)."""
 from __future__ import annotations
 
 import os
 from typing import Any
 
-from . import actions, cdp_bridge, core_session, event_watch, fast_lane, hitl_edit, office_native, perception, pro_creative
+from . import (
+    actions,
+    cdp_bridge,
+    core_session,
+    event_watch,
+    fast_lane,
+    glass_box,
+    hitl_edit,
+    muscle_memory,
+    office_native,
+    perception,
+    pro_creative,
+    synergy,
+)
 
 CORE_PLUGINS = [
     core_session,
@@ -16,6 +29,9 @@ CORE_PLUGINS = [
     cdp_bridge,
     fast_lane,
     event_watch,
+    glass_box,
+    muscle_memory,
+    synergy,
 ]
 
 # Optional plugins (gracefully skipped if optional dependencies are missing or disabled via env)
@@ -39,6 +55,5 @@ def load_all_plugins(registry: Any, ctx: Any) -> list[str]:
             mod.register(registry, ctx)
             loaded.append(mod_name)
         except Exception:
-            # Optional plugin dependencies (e.g. cv2) unavailable — kernel continues cleanly
             continue
     return loaded

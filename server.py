@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Windows Desktop Control MCP Server v7.5 — Microkernel + Golden Channels + Standalone 140FPS Renderer.
+"""Windows Desktop Control MCP Server v8.0 — Glass-Box, Muscle Memory & Golden Channels Microkernel.
 
-Architecture Highlights (v7.5 Golden Channels on v7.0 Microkernel):
-  1. Microkernel + Plugin Directory (`kernel/` + `plugins/`):
-     - `server.py` stays a thin ~160-line microkernel bootstrapper; 64 domain tools live in 10 modular plugins.
-  2. Standalone 140FPS Renderer Process (`renderer/overlay_daemon.py` + `renderer/overlay_client.py`):
-     - Zero rendering code in the MCP server; isolated daemon with parent-PID watchdog & zero-latency UDP IPC.
-  3. Golden Channels (v7.5):
-     - Tier 0.25 Governed PowerShell & Native File/System Fast Lane (`fast_lane` group)
-     - Tier 0.5 CDP Browser & Electron Direct Bridge (`cdp` group, DOM + Shadow DOM `c*` ElementIR)
-     - OS-Level Win32 `SetWinEventHook` Event-Driven Bus (`kernel/event_bus.py` + `events` group, 0% idle polling)
-     - Optional Lightweight Local Icon Detector (`icon_vision` group, offline OpenCV + optional ONNX `i*` ElementIR)
-  4. Unified ElementIR Intermediate Representation (`kernel/element_ir.py`) & Capture-Layer Privacy Guard (`kernel/privacy_guard.py`)
-  5. Core Resident Tools + Dynamic Tool Groups / Meta-Router (`kernel/registry.py`):
-     - Default MCP surface stays at 16 lean schemas (12 core + 4 meta/group/privacy, cutting schema tokens ~76.5%)
-       while keeping all 64 domain tools instantaneously callable via `invoke_tool` or dynamically mountable via
-       `manage_tool_groups` (pass `--all-tools` or `DESKTOP_CONTROL_EXPOSE_ALL=1` for flat legacy mode).
+Architecture Highlights (v8.0 on v7.5 Golden Channels + v7.0 Microkernel):
+  1. Glass-Box & Co-Pilot Handoff (`glass_box` group + standalone `overlay_daemon.py` PiP):
+     - Corner Low-FPS frosted-glass PiP monitor showing live background window frames (privacy-shielded,
+       mouse-hover auto-dodge, zero focus steal) + real-time "Touch-to-Pause / Release-to-Resume" handoff.
+  2. Muscle Memory (`memory` group: `task_scratchpad` + `skill_macro`):
+     - Persistent cross-window Mission Control Scratchpad synced to PiP progress + automatic trajectory
+       distillation into parameterized 0-Token deterministic micro-scripts replayed locally with full safety.
+  3. Big-Small Model Synergy (`synergy` group: `fast_verify`, `fast_extract`, `synergy_status`):
+     - 3-tier cascade: S0 Local Deterministic (0 tokens, $0) -> S1 Local Ollama/LM Studio -> S2 Gemini Flash-Lite.
+  4. Golden Channels (v7.5) & Microkernel Foundation (v7.0):
+     - Tier 0.5 CDP Browser/Electron Bridge, Tier 0.25 Governed PowerShell Fast Lane, OS-level Win32
+       `SetWinEventHook` Event Bus, Optional Local Icon Detector, Unified `ElementIR`, Capture-Layer Privacy.
+  5. Lean Context Surface (`kernel/registry.py`):
+     - Default MCP exposure stays at ONLY 16 lean resident schemas out of 75 total tools (-78.7% schema tokens!)
+       while all 71 domain tools across 13 plugin groups are callable via `invoke_tool` or hot-mountable!
 """
 from __future__ import annotations
 
@@ -64,8 +64,8 @@ LOADED_PLUGINS = load_all_plugins(REGISTRY, CTX)
 # ── Microkernel Meta-Router, Dynamic Tool Groups & Privacy Control (4 Resident Tools) ──
 
 def list_tool_groups(group: str = "") -> dict[str, Any]:
-    """[v7.5 Meta-Router] List all plugin tool groups (`vision`, `input`, `window`, `hitl_extra`, `office`, `cdp`,
-    `fast_lane`, `events`, `icon_vision`, `creative`), their activation state, and compact tool signatures.
+    """[v8.0 Meta-Router] List all 13 plugin tool groups (`glass_box`, `memory`, `synergy`, `cdp`, `fast_lane`,
+    `events`, `icon_vision`, `office`, `vision`, `input`, `window`, `hitl_extra`, `creative`), activation states & signatures.
     """
     return REGISTRY.list_groups(group=group)
 
@@ -91,12 +91,12 @@ def invoke_tool(
     args: Optional[dict[str, Any]] = None,
     args_json: str = "",
 ) -> Any:
-    """[v7.5 Unified Meta-Router] Directly invoke ANY of the 64 domain tools across all 10 plugin groups
+    """[v8.0 Unified Meta-Router] Directly invoke ANY of the 71 domain tools across all 13 plugin groups
     without loading all schemas into context! Examples:
-      invoke_tool(tool="cdp_observe", args={"title_keyword": "GitHub"})
-      invoke_tool(tool="file_fast_op", args={"action": "search", "path": "D:\\work", "pattern": "*.pdf"})
-      invoke_tool(tool="detect_icons", args={"title_keyword": "Blender"})
-      invoke_tool(tool="wait_desktop_event", args={"event_types": ["modal", "title_change"], "timeout": 8})
+      invoke_tool(tool="pip_monitor", args={"action": "start", "title_keyword": "记事本"})
+      invoke_tool(tool="task_scratchpad", args={"action": "init", "goal": "日报同步", "steps": ["读表", "写文"]})
+      invoke_tool(tool="skill_macro", args={"action": "run", "name": "daily_report", "params": {"title": "周报"}})
+      invoke_tool(tool="fast_verify", args={"goal": "确认已保存成功", "expect_text": "已保存"})
     """
     merged: dict[str, Any] = {}
     if args_json:

@@ -14,6 +14,7 @@ Consolidates 53 flat MCP tool schemas into:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import functools
 import inspect
 import time
 from typing import Any, Callable, Optional
@@ -52,6 +53,9 @@ GROUP_DEFINITIONS: dict[str, tuple[str, str]] = {
     "fast_lane": ("Tier-0.25 受控 PowerShell 与文件/系统快车道", "四级风控受控 PowerShell、回收站安全删、自动备份写盘、Zip-Slip 防护与脱敏进程/端口/文件直查"),
     "events": ("Win32 SetWinEventHook 事件驱动监听", "0% 轮询占用的 OS 级窗口/弹窗/标题/焦点/值变化事件流监听与毫秒级唤醒等待"),
     "icon_vision": ("可选轻量级本地无字图标检测插件", "离线 OpenCV 形态学+光环一致性 / 可选 ONNX 图标检测与多尺度模板匹配，消灭无字图标盲区（输出 i* ElementIR）"),
+    "glass_box": ("v8.0 玻璃盒 PiP 监控窗与一碰即停人机接力", "角落低帧率画中画实时监控窗（自动避让鼠标+隐私遮罩）与同窗一碰即停、松手自动续跑的丝滑人机接力"),
+    "memory": ("v8.0 跨窗口任务状态板与 0-Token 技能微脚本", "持久化跨窗口 task_scratchpad 状态板 + 自动轨迹沉淀为参数化 0-Token 确定性微脚本回放（skill_macro）"),
+    "synergy": ("v8.0 大小模型协同校验与精炼侧车", "S0 本地零 Token 确定性断言 → S1 本地小模型 → S2 云端 Flash-Lite 极速校验与高噪上下文精炼省额度"),
     "creative": ("单机游戏硬件扫描码、3D 视口与复合宏序列", "100 键硬件扫描码长按、S 曲线 3D 相对视角、Blender/LR 修饰键视口拖拽与 25 步低延迟动作序列"),
 }
 
@@ -100,9 +104,12 @@ class MicrokernelRegistry:
         if group not in self.groups:
             self.groups[group] = GroupMeta(name=group, title=group, description="", active=(resident or self.expose_all))
 
+        # Wrap replayable tools cleanly (preserving exact signature via functools.wraps!) for automatic trajectory capture
+        wrapped_fn = self._wrap_for_trajectory(tool_name, fn)
+
         entry = ToolEntry(
             name=tool_name,
-            fn=fn,
+            fn=wrapped_fn,
             group=group,
             resident=bool(resident),
             summary=_first_doc_line(fn),
@@ -115,7 +122,37 @@ class MicrokernelRegistry:
 
         if resident or self.expose_all:
             self._mount_entry(entry)
-        return fn
+        return wrapped_fn
+
+    @staticmethod
+    def _wrap_for_trajectory(tool_name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
+        try:
+            from memory.skill_macros import REPLAYABLE_TOOLS, TRAJECTORY_RECORDER
+        except Exception:
+            return fn
+        if tool_name not in REPLAYABLE_TOOLS:
+            return fn
+        sig = inspect.signature(fn)
+
+        @functools.wraps(fn)
+        def _recorded(*args: Any, **kwargs: Any) -> Any:
+            depth = TRAJECTORY_RECORDER.enter_call()
+            t0 = time.perf_counter()
+            try:
+                res = fn(*args, **kwargs)
+            finally:
+                TRAJECTORY_RECORDER.exit_call()
+            # Record ONLY top-level calls (depth == 1) so composite tools like correct_and_rewrite -> type_text never double-record!
+            if depth == 1:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                try:
+                    bound = sig.bind_partial(*args, **kwargs)
+                    TRAJECTORY_RECORDER.record(tool_name, dict(bound.arguments), res, elapsed_ms)
+                except Exception:
+                    pass
+            return res
+
+        return _recorded
 
     def _mount_entry(self, entry: ToolEntry) -> bool:
         if entry.mounted:

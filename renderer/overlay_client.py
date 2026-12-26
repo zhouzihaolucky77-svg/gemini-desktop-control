@@ -61,6 +61,9 @@ class OverlayClient:
             "lock_rect": None,
             "lock_ts": 0.0,
             "progress": -1.0,
+            "pip": {"enabled": False, "corner": "bottom_right", "fps": 3.5, "width": 316, "height": 218, "always_show": False},
+            "handoff": {"mode": "running", "countdown": -1.0},
+            "step_badge": "",
             "quit": False,
         }
         atexit.register(self.stop)
@@ -237,6 +240,10 @@ class OverlayClient:
         self.state["target_hwnd"] = 0
         self.state["target_rect"] = None
         self.state["progress"] = -1.0
+        self.state["step_badge"] = ""
+        self.state["handoff"] = {"mode": "running", "countdown": -1.0}
+        if isinstance(self.state.get("pip"), dict):
+            self.state["pip"]["enabled"] = False
         self.state["quit"] = True
         self.write_state(force_file=True)
         if self.is_alive() and self._proc is not None:
@@ -293,6 +300,32 @@ class OverlayClient:
 
     def set_progress(self, progress: float) -> None:
         self.state["progress"] = progress
+        self.write_state()
+
+    def set_pip(
+        self,
+        enabled: bool,
+        corner: str = "bottom_right",
+        fps: float = 3.5,
+        width: int = 316,
+        height: int = 218,
+        always_show: bool = False,
+    ) -> dict[str, Any]:
+        self.state["pip"] = {
+            "enabled": bool(enabled),
+            "corner": str(corner or "bottom_right").lower(),
+            "fps": max(1.0, min(6.0, float(fps or 3.5))),
+            "width": max(240, min(480, int(width))),
+            "height": max(168, min(340, int(height))),
+            "always_show": bool(always_show),
+        }
+        self.write_state()
+        return dict(self.state["pip"])
+
+    def set_step_badge(self, badge: str, progress: Optional[float] = None) -> None:
+        self.state["step_badge"] = str(badge or "")[:64]
+        if progress is not None:
+            self.state["progress"] = float(progress)
         self.write_state()
 
     def glide_cursor(
