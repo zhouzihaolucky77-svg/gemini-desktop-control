@@ -1,31 +1,33 @@
 # Gemini Desktop Control (`gemini-desktop-control`)
 
-> **Windows 混合式自主桌面操作系统引擎 & 140 FPS 液态极光 MCP Server（v6.5 Singularity HITL）**  
-> *Hybrid Autonomous Windows OS Automation Engine & MCP Server (53 Orthogonal Tools): Tier-0 Live Office/WPS/Explorer COM Bridges · 5-Tier Zero-Cursor Background Ladder (Full UIA/MSAA + Win32 InjectTouchInput 0.0px Cursor Move) · Tri-Modal Atomic Observation + 91% Token-Saving Semantic Delta Diff · Self-Correcting Smart Delete/Undo + Windows-System-Theme Minimalist HITL Decision Modal · OSWorld 2.0 TVAE Runtime Governance & Rollback · 140 FPS Liquid-Glass Aurora Overlay.*
+> **Windows 混合式自主桌面操作系统引擎 & 140 FPS 液态极光 MCP Server（v6.6 Cognitive HITL）**  
+> *Hybrid Autonomous Windows OS Automation Engine & MCP Server (53 Orthogonal Tools): Tier-0 Live Office/WPS/Explorer COM Bridges · 5-Tier Zero-Cursor Background Ladder (Full UIA/MSAA + Win32 InjectTouchInput 0.0px Cursor Move) · Tri-Modal Atomic Observation + 91% Token-Saving Semantic Delta Diff · Cognitive Content-Value & Multi-Tab HITL Decision Engine (Zero-Nag Draft Clear + Auto-Redacted Previews + Windows System-Theme Modal) · Inline-Pinyin 1px-Locked Virtual IME · OSWorld 2.0 TVAE Runtime Governance & Rollback · 140 FPS Liquid-Glass Aurora Overlay.*
 
 ![Light Mode Preview](assets/ime_light.png)
 
 ---
 
-## 🌌 v6.5 Singularity HITL 史诗级架构跃迁 / What's New in v6.5
+## 🌌 v6.6 Cognitive HITL 架构跃迁 / What's New in v6.6
 
-在 **v6.0 六级混合执行金字塔 + TVAE 自愈内核** 之上，v6.5 补齐了 2026 前沿 **人机协同（Human-in-the-Loop）自纠错与置信度决策交互闭环**：
+在 **v6.5 自纠删除与系统主题弹窗** 之上，v6.6 彻底告别机械的「删前一律傻问“清不清？”」，进化出 **意图 × 内容价值二维认知决策大脑**：
 
-- **🧠 智能删除、AI 写入账本与自纠重写（`edit_engine.py` · `delete_text` / `correct_and_rewrite` / `undo_redo`）**：
-  - 支持 `clear_all`（后台 `UIA ValuePattern` / `EM_REPLACESEL` 零抢焦点清空）、`delete_last_ai_write`（**精准抹除 AI 刚写错的片段，不伤及主人前面写的正文**）、`replace`（局部精准替换）、`backspace` / `delete_forward` / `delete_line`；
-  - **删前自我思考**：自动读取现有内容并比对本会话 **AI 写入账本**——自己写错的属于低风险静默自纠，检测到主人原有的多行/未保存内容时自动评估风险，拒绝盲删！
-  - **100% 无损留底快照**：每次删除或替换前自动拍内存快照，随时一键 `undo_redo(action="restore_snapshot")` 无损还原，突破软件原生撤销步数限制。
-- **💎 跟随系统主题的极简决策弹窗（`decision_dialog.py` · `ask_user_decision`）**：
-  - 严格读取 Windows 注册表真实系统主题 **`AppsUseLightTheme`**（系统浅色就浅色、系统深色就深色，绝不按昼夜时间莫名其妙换色！）；
-  - Win11 原生圆角无边框极简卡片 + 顶部 4px Gemini 极光微光条，简洁说明哪一处出了问题/存在歧义、透明预览受影响内容摘要，并给出 2–4 个带「推荐」徽章的清晰选项卡片（支持鼠标点击、数字键 `1–4` 快选、`Enter` 选推荐、`ESC` 取消与“本次会话同类情况记住选择”防止审批疲劳）。
-
+- **🧠 认知级内容价值研判 + 多标签防误清（`edit_engine.py` · `delete_text` / `correct_and_rewrite` / `undo_redo`）**：
+  - **三维语义价值分类器（`classify_content_value`）**：动手前自动评估当前编辑区属于 **`disposable_draft`**（AI 演示短句 / 未保存临时废稿）、**`valuable_work`**（已保存正式文件 / 程序代码 / 结构化方案 / 长篇正文）还是 **`critical_sensitive`**（含 API 密钥/Token、账号密码、手机号/身份证/银行卡或财务合同信息）；
+  - **废稿零打扰秒清**：当主人已明确要求清空重写且研判为临时废稿时，**绝不弹窗废话**，后台自动留底内存快照后直接极速清理！
+  - **多标签穿透防误清（`scan_editor_tabs` / `wrong_tab_guard`）**：扫描 Win11 记事本等多标签编辑器——若当前恰好停在已保存的正式文件、而隔壁正开着未保存草稿，主动弹出**目标选择卡**（推荐「切到隔壁草稿页清空重写」/「新建空白标签页」/「先备份当前文件再清空」），保护正式文件零误伤；
+  - **高价值/混合文档精准护盘（`valuable_content_scope`）**：遇到含敏感信息或「上方重要资料 + 末尾临时废稿」的混合文档时，聚焦“清哪一段、怎么护盘”，提供 **先自动存磁盘备份再清空 / 留住上方正文只清末尾草稿段 / 另开新页来写 / 确认无用直接清空** 四大目标推进选项，并在重写前自动把光标对齐文末、切页后无缝续绑同一窗口句柄；
+  - **100% 无损留底快照**：每次删除或替换前自动拍内存快照，随时 `undo_redo(action="restore_snapshot")` 逐字还原。
+- **💎 跟随系统主题的脱敏极简决策卡片（`decision_dialog.py` · `ask_user_decision`）**：
+  - 严格读取 Windows 注册表真实系统主题 **`AppsUseLightTheme`**（系统浅色就浅色、系统深色就深色，绝不按昼夜乱切）；
+  - **自动敏感脱敏预览（`_redact_preview`）**：预览框内自动将 API Key（`sk-proj••••7890`）、密码（`My••••99`）、手机号（`138••••5678`）及卡号打码防窥；
+  - **语义证据徽章自动换行（`evidence_tags`）**：琥珀警戒标签 + 靛蓝信息标签直观展示“AI 为什么停下来问你”，Win11 原生圆角无边框实心卡片 + 顶部 4px Gemini 极光渐变条，支持鼠标点击、数字键 `1–4` 快选、`Enter` 选推荐、`ESC` 取消与“本次会话同类情况记住选择”。
 - **⌨️ 真机级输入框内实时英文拼音 + 1px 精准跟随中文候选栏（`zh_inline`）**：
   - 升级 UIA `TextPattern.GetSelection().GetBoundingRectangles()` 像素级真实光标定位（即使 Win11 新版 Direct2D 记事本在后台运行也能精确到 1 像素！）；
   - 打字时先在输入框内真实敲出英文拼音（如 `wanfeng`），正下方 `4px` 处紧贴浮现极简液态玻璃中文候选条（`✦ 1 晚风  2 万分 ...`），选词上屏瞬间无缝替换成中文，100% 还原真实电脑中文打字体验且零污染系统真实输入法！
 
 ---
 
-### 核心六级混合执行金字塔（v6.0–v6.5）
+### 核心六级混合执行金字塔（v6.0–v6.6）
 
 ```mermaid
 flowchart TD
@@ -130,7 +132,7 @@ python server.py --selftest
 
 | 分类 | 工具名 | 核心能力 |
 | :--- | :--- | :--- |
-| **v6.5 智能删除与 HITL 决策** | `delete_text` / `undo_redo` / `correct_and_rewrite` / `ask_user_decision` | 删前自主风控 + AI 写入账本精准删错 + 无损快照恢复 + 严格跟随 Windows 系统主题的极简决策弹窗 |
+| **v6.6 认知删改与 HITL 决策** | `delete_text` / `undo_redo` / `correct_and_rewrite` / `ask_user_decision` | 内容价值三档分类（废稿零弹窗直清）+ 多标签防误清 + 混合尾段精准删 + 脱敏预览 + 证据徽章系统主题决策弹窗 + 无损快照恢复 |
 | **Tier-0 原生直通** | `explorer_live_state` / `office_excel` / `office_word` / `office_ppt` / `window_radar` | 活体资源管理器/Excel/WPS/Word/PPT COM 零点击读写 + 进程与模态弹窗阻塞雷达 |
 | **v5/v6 原子融合感知** | `observe_window` / `inspect_micro_region` / `wait_for_settled` / `wait_for_state_change` | `PrintWindow` + UIA + 离线 WinRT OCR 融合统一 Token (`e*/o*`)、91% 省流差分、2.4× 精微放大与稳态等待 |
 | **v5/v6 零光标后台执行** | `act_element` / `bg_click` / `bg_touch_drag` / `bg_scroll` | 五级零光标投递（含 `InjectTouchInput` 0.0px 移动）、TVAE 验真、防误点熔断与死循环检测 |
