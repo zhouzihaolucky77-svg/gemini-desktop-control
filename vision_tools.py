@@ -188,12 +188,14 @@ def run_winrt_ocr(img: Image.Image, offset_x: int = 0, offset_y: int = 0, lang: 
         creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.run(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", OCR_PS1, "-ImagePath", tmp_path, "-Lang", lang],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=12.0,
             creationflags=creation,
+            close_fds=True,
         )
         raw = (proc.stdout or "").strip()
         if not raw.startswith("{"):
