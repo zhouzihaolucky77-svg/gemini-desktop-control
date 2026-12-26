@@ -144,6 +144,7 @@ def _run_dialog_process(req_path: str, resp_path: str) -> None:
 
     title = str(req.get("title") or "需要你确认一下")
     target_badge = str(req.get("target_badge") or "").strip()
+    evidence_tags: list[str] = [str(x).strip() for x in (req.get("evidence_tags") or []) if str(x).strip()][:5]
     problem = str(req.get("problem") or "当前操作存在不确定点，请选择更符合你预期的方案：")
     preview = str(req.get("context_preview") or "").strip()
     options: list[dict[str, Any]] = req.get("options") or []
@@ -195,6 +196,15 @@ def _run_dialog_process(req_path: str, resp_path: str) -> None:
     hdr = tk.Frame(body, bg=pal["bg"])
     hdr.pack(fill="x", pady=(0, 10))
 
+    def _cancel(_e=None):
+        result["cancelled"] = True
+        root.quit()
+
+    # Pack close button on the right FIRST so long titles/badges can never squeeze ✕ off-screen
+    close_btn = tk.Label(hdr, text="✕", font=("Segoe UI", 11), fg=pal["close_fg"], bg=pal["bg"], cursor="hand2", padx=4)
+    close_btn.pack(side="right")
+    close_btn.bind("<Button-1>", _cancel)
+
     star_lbl = tk.Label(hdr, text="✦", font=("Segoe UI Symbol", 14, "bold"), fg="#6366F1", bg=pal["bg"])
     star_lbl.pack(side="left", padx=(0, 7))
 
@@ -202,24 +212,25 @@ def _run_dialog_process(req_path: str, resp_path: str) -> None:
     title_lbl.pack(side="left")
 
     if target_badge:
+        # Display-width-aware truncation (CJK=2, ASCII=1, max 22 units) so filenames like prod_secrets.txt stay intact
+        tb_disp = target_badge
+        w_acc, cut = 0, len(target_badge)
+        for idx_c, ch in enumerate(target_badge):
+            w_acc += 2 if ord(ch) > 127 else 1
+            if w_acc > 22:
+                cut = max(1, idx_c - 1)
+                tb_disp = target_badge[:cut] + "…"
+                break
         b_lbl = tk.Label(
             hdr,
-            text=f" {target_badge[:18]} ",
+            text=f" {tb_disp} ",
             font=("Microsoft YaHei UI", 8, "bold"),
             fg=pal["badge_fg"],
             bg=pal["badge_bg"],
             padx=6,
             pady=2,
         )
-        b_lbl.pack(side="left", padx=(10, 0))
-
-    def _cancel(_e=None):
-        result["cancelled"] = True
-        root.quit()
-
-    close_btn = tk.Label(hdr, text="✕", font=("Segoe UI", 11), fg=pal["close_fg"], bg=pal["bg"], cursor="hand2", padx=4)
-    close_btn.pack(side="right")
-    close_btn.bind("<Button-1>", _cancel)
+        b_lbl.pack(side="left", padx=(8, 0))
 
     # Allow dragging card by header
     drag_state = {"x": 0, "y": 0}
@@ -244,9 +255,37 @@ def _run_dialog_process(req_path: str, resp_path: str) -> None:
         bg=pal["bg"],
         justify="left",
         anchor="w",
-        wraplength=card_w - 42,
+        wraplength=card_w - 58,
     )
-    prob_lbl.pack(fill="x", pady=(0, 10))
+    prob_lbl.pack(fill="x", pady=(0, 8 if evidence_tags else 10))
+
+    # Optional Semantic Evidence Chips with automatic multi-row flow wrap (zero right-edge clipping!)
+    if evidence_tags:
+        chips_wrap = tk.Frame(body, bg=pal["bg"])
+        chips_wrap.pack(fill="x", pady=(0, 10))
+        max_row_px = card_w - 50
+        cur_row = tk.Frame(chips_wrap, bg=pal["bg"])
+        cur_row.pack(fill="x")
+        used_px = 0
+        for tag in evidence_tags:
+            est_w = sum(12.5 if ord(ch) > 127 else 6.8 for ch in tag) + 26
+            if used_px > 0 and (used_px + est_w) > max_row_px:
+                cur_row = tk.Frame(chips_wrap, bg=pal["bg"])
+                cur_row.pack(fill="x", pady=(5, 0))
+                used_px = 0
+            is_warn = any(w in tag for w in ("敏感", "密钥", "密码", "已保存", "正式", "高价值", "代码"))
+            c_bg = ("#FEF3C7" if theme == "light" else "#3B2810") if is_warn else pal["badge_bg"]
+            c_fg = ("#B45309" if theme == "light" else "#FCD34D") if is_warn else pal["badge_fg"]
+            tk.Label(
+                cur_row,
+                text=f" {tag} ",
+                font=("Microsoft YaHei UI", 8, "bold"),
+                fg=c_fg,
+                bg=c_bg,
+                padx=5,
+                pady=2,
+            ).pack(side="left", padx=(0, 6))
+            used_px += est_w + 6
 
     # Optional Transparent Payload Preview Box
     if preview:
@@ -263,7 +302,7 @@ def _run_dialog_process(req_path: str, resp_path: str) -> None:
             bg=pal["preview_bg"],
             justify="left",
             anchor="w",
-            wraplength=card_w - 76,
+            wraplength=card_w - 84,
         )
         pv_lbl.pack(fill="x")
 
@@ -294,6 +333,20 @@ def _run_dialog_process(req_path: str, resp_path: str) -> None:
         top_line = tk.Frame(row_bg, bg=pal["opt_bg"], cursor="hand2")
         top_line.pack(fill="x")
 
+        rec_lbl = None
+        if is_rec:
+            rec_lbl = tk.Label(
+                top_line,
+                text="推荐",
+                font=("Microsoft YaHei UI", 8, "bold"),
+                fg=pal["rec_fg"],
+                bg=pal["rec_bg"],
+                padx=6,
+                pady=1,
+                cursor="hand2",
+            )
+            rec_lbl.pack(side="right", padx=(6, 0))
+
         num_lbl = tk.Label(
             top_line,
             text=f" {i + 1} ",
@@ -316,20 +369,6 @@ def _run_dialog_process(req_path: str, resp_path: str) -> None:
         )
         name_lbl.pack(side="left")
 
-        rec_lbl = None
-        if is_rec:
-            rec_lbl = tk.Label(
-                top_line,
-                text="推荐",
-                font=("Microsoft YaHei UI", 8, "bold"),
-                fg=pal["rec_fg"],
-                bg=pal["rec_bg"],
-                padx=6,
-                pady=1,
-                cursor="hand2",
-            )
-            rec_lbl.pack(side="right")
-
         desc_lbl = None
         if desc_txt:
             desc_lbl = tk.Label(
@@ -340,7 +379,7 @@ def _run_dialog_process(req_path: str, resp_path: str) -> None:
                 bg=pal["opt_bg"],
                 justify="left",
                 anchor="w",
-                wraplength=card_w - 86,
+                wraplength=card_w - 116,
                 cursor="hand2",
             )
             desc_lbl.pack(fill="x", padx=(30, 0), pady=(3, 0))
@@ -496,6 +535,7 @@ def ask_user_decision(
     options: list[dict[str, Any]],
     context_preview: str = "",
     target_badge: str = "",
+    evidence_tags: Optional[list[str]] = None,
     theme: str = "system",
     timeout_sec: int = 60,
     allow_remember: bool = True,
@@ -518,6 +558,7 @@ def ask_user_decision(
             "options": options,
             "context_preview": context_preview,
             "target_badge": target_badge,
+            "evidence_tags": evidence_tags or [],
             "theme": theme,
             "timeout_sec": int(timeout_sec),
             "allow_remember": bool(allow_remember),
