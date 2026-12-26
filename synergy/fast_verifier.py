@@ -225,9 +225,18 @@ def _call_s1_local_openai(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     url = base_url.rstrip("/") + "/chat/completions"
-    r = httpx.post(url, json=payload, headers=headers, timeout=httpx.Timeout(connect=4.0, read=timeout, write=6.0, pool=4.0))
-    r.raise_for_status()
-    data = r.json()
+    low_u = url.lower()
+    is_loopback = any(h in low_u for h in ("//127.0.0.1", "//localhost", "//[::1]"))
+    proxy_url = None if is_loopback else _resolve_system_proxy()
+    with httpx.Client(
+        proxy=proxy_url,
+        trust_env=not is_loopback,
+        timeout=httpx.Timeout(connect=4.0, read=timeout, write=6.0, pool=4.0),
+        follow_redirects=True,
+    ) as client:
+        r = client.post(url, json=payload, headers=headers)
+        r.raise_for_status()
+        data = r.json()
     text = (((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
     tok = int((data.get("usage") or {}).get("total_tokens") or 0)
     return _parse_json_object(text), tok
@@ -381,10 +390,17 @@ def run_fast_verify(
             st = e.get("state") or {}
             if "value" in st:
                 hay += " " + str(st["value"]).lower()
-        # If expect_text wasn't in UIA, try fast WinRT OCR before giving up on S0!
+        # If expect_text wasn't in UIA, try fast WinRT OCR (after capture-layer pixel masking) before giving up on S0!
         if expect_text and (expect_text.lower() not in hay):
-            img_o, (wl, wt, _, _), _ = vision_tools.capture_window_image(hwnd)
+            img_o, win_rect_o, _ = vision_tools.capture_window_image(hwnd)
             if img_o is not None:
+                sens_rects_o = [
+                    e["rect"] for e in (obs.get("elements") or [])
+                    if e.get("redacted") and e.get("rect") and ((e["rect"][3] - e["rect"][1]) <= 96 or "uia_password" in (e.get("privacy_tags") or []))
+                ]
+                if sens_rects_o:
+                    img_o, _ = privacy_guard.mask_sensitive_regions(img_o, win_rect_o, sens_rects_o)
+                wl, wt = win_rect_o[0], win_rect_o[1]
                 ores = vision_tools.run_winrt_ocr(img_o, offset_x=wl, offset_y=wt)
                 if ores.get("ok"):
                     hay += " " + " ".join(str(ln.get("text") or "").lower() for ln in (ores.get("lines") or []))
@@ -496,7 +512,7 @@ def run_fast_verify(
             o_key = (os.environ.get("DESKTOP_CONTROL_SMALL_API_KEY") or os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("ARK_API_KEY") or "").strip()
             o_mdl = model.strip() or cfg_o["model"]
             # DeepSeek text-only models reject image_url; send text-only unless model supports vision
-            send_img = jpeg_bytes if ("vision" in o_mdl.lower() or "vl" in o_mdl.lower() or "4o" in o_mdl.lower()) else None
+            send_img = jpeg_bytes if any(k in o_mdl.lower() for k in ("vision", "vl", "4o", "4v", "gemini")) else None
             parsed, toks = _call_s1_local_openai(cfg_o["base_url"], o_mdl, sys_p, usr_p, jpeg_bytes=send_img, api_key=o_key)
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             saved_est = 1500 if send_img else 1000

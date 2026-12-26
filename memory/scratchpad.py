@@ -72,7 +72,7 @@ class TaskScratchpad:
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             self._data["updated_at"] = round(time.time(), 2)
-            tmp = self.path + ".tmp"
+            tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self._data, f, ensure_ascii=False, indent=2)
             os.replace(tmp, self.path)

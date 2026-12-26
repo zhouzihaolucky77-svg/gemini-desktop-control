@@ -74,13 +74,14 @@ def register(registry: Any, ctx: Any) -> None:
             max_width=int(max_width),
         )
         if res.get("ok"):
-            # Register i1..iK tokens into live state_engine registry so act_element(ref="i2") clicks directly!
+            # Register fresh i1..iK tokens and purge any stale i* tokens from prior scans!
             state_engine.register_external_tokens(
                 source_key=hwnd,
-                entries=res["icons"],
+                entries=res.get("icons") or [],
                 title=win32gui.GetWindowText(hwnd) or "",
                 win_rect=list(win_rect),
                 merge_into_hwnd=True,
+                replace_prefix="i",
             )
             res["hwnd"] = hwnd
             res["title"] = win32gui.GetWindowText(hwnd) or ""
@@ -117,13 +118,15 @@ def register(registry: Any, ctx: Any) -> None:
             threshold=float(threshold),
             max_matches=int(max_matches),
         )
-        if res.get("ok") and res.get("matches"):
+        if res.get("ok"):
+            # Always update & purge stale i* tokens even when 0 matches are found on a rescan
             state_engine.register_external_tokens(
                 source_key=hwnd,
-                entries=res["matches"],
+                entries=res.get("matches") or [],
                 title=win32gui.GetWindowText(hwnd) or "",
                 win_rect=list(win_rect),
                 merge_into_hwnd=True,
+                replace_prefix="i",
             )
             res["hwnd"] = hwnd
             res["capture_mode"] = cap_mode

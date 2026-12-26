@@ -34,6 +34,7 @@ import vision_tools
 
 GA_ROOT = 2
 MAX_CACHED_SHOTS = 30
+_SHOT_PREFIXES = ("screen_", "region_", "annotated_", "window_", "som_", "apex_", "micro_", "cdp_", "icons_")
 
 
 class _GUITHREADINFO(ctypes.Structure):
@@ -85,7 +86,7 @@ class RuntimeContext:
         try:
             entries = []
             for fn in os.listdir(self.shot_dir):
-                if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_", "window_", "som_", "apex_", "micro_", "cdp_", "icons_")):
+                if fn.endswith(".png") and fn.startswith(_SHOT_PREFIXES):
                     full = os.path.join(self.shot_dir, fn)
                     try:
                         entries.append((os.path.getmtime(full), full))
@@ -107,7 +108,7 @@ class RuntimeContext:
         try:
             return sum(
                 1 for fn in os.listdir(self.shot_dir)
-                if fn.endswith(".png") and fn.startswith(("screen_", "region_", "annotated_", "window_", "som_", "apex_", "micro_"))
+                if fn.endswith(".png") and fn.startswith(_SHOT_PREFIXES)
             )
         except Exception:
             return 0
@@ -395,7 +396,9 @@ class RuntimeContext:
                 pass
         if physical or (hwnd and self.is_bound_foreground(hwnd)):
             try:
+                self.handoff.mark_ai_input()
                 pro_input.click_at(click_x, click_y, button="left", restore_mouse=True)
+                self.handoff.mark_ai_input()
                 return "foreground_click_select"
             except Exception:
                 pass
@@ -413,8 +416,8 @@ class RuntimeContext:
             win32gui.PostMessage(hwnd, win32con.WM_CHAR, hi, 0)
             win32gui.PostMessage(hwnd, win32con.WM_CHAR, lo, 0)
 
-    @staticmethod
-    def warp_click_restore(x: int, y: int, button: str = "left", clicks: int = 1) -> None:
+    def warp_click_restore(self, x: int, y: int, button: str = "left", clicks: int = 1) -> None:
+        self.handoff.mark_ai_input()
         try:
             orig_x, orig_y = win32api.GetCursorPos()
         except Exception:
@@ -437,3 +440,4 @@ class RuntimeContext:
                     win32api.SetCursorPos((int(orig_x), int(orig_y)))
                 except Exception:
                     pass
+            self.handoff.mark_ai_input()

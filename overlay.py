@@ -140,16 +140,19 @@ def lerp_rgb(t: float) -> tuple[int, int, int]:
 
 
 def pil_to_pbgra(im: Image.Image) -> np.ndarray:
-    """Convert PIL RGBA image into premultiplied BGRA uint8 NumPy array."""
-    arr = np.asarray(im, dtype=np.uint8)
-    al = arr[:, :, 3:4].astype(np.uint16)
-    out = np.empty_like(arr)
-    # Fast exact approximation: (c * a + 128) >> 8 with +1 bias matches //255 within 0 LSB
-    out[:, :, 0:1] = ((arr[:, :, 2:3].astype(np.uint16) * al + 127) // 255).astype(np.uint8)
-    out[:, :, 1:2] = ((arr[:, :, 1:2].astype(np.uint16) * al + 127) // 255).astype(np.uint8)
-    out[:, :, 2:3] = ((arr[:, :, 0:1].astype(np.uint16) * al + 127) // 255).astype(np.uint8)
-    out[:, :, 3:4] = arr[:, :, 3:4]
-    return out
+    """Convert PIL RGBA image into premultiplied BGRA uint8 NumPy array (via optional Rust PyO3 or fused NumPy)."""
+    try:
+        from kernel import native_accel
+        return native_accel.fast_pil_to_pbgra(im)
+    except Exception:
+        arr = np.asarray(im, dtype=np.uint8)
+        al = arr[:, :, 3:4].astype(np.uint16)
+        out = np.empty_like(arr)
+        out[:, :, 0:1] = ((arr[:, :, 2:3].astype(np.uint16) * al + 127) // 255).astype(np.uint8)
+        out[:, :, 1:2] = ((arr[:, :, 1:2].astype(np.uint16) * al + 127) // 255).astype(np.uint8)
+        out[:, :, 2:3] = ((arr[:, :, 0:1].astype(np.uint16) * al + 127) // 255).astype(np.uint8)
+        out[:, :, 3:4] = arr[:, :, 3:4]
+        return out
 
 
 def blit_over(

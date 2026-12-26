@@ -246,12 +246,14 @@ def register(registry: Any, ctx: Any) -> None:
             except Exception:
                 pass
             try:
+                ctx.handoff.mark_ai_input()
                 pyperclip.copy(text)
                 time.sleep(0.05)
                 pyautogui.hotkey("ctrl", "v")
                 time.sleep(0.08)
                 if press_enter:
                     pyautogui.press("enter")
+                ctx.handoff.mark_ai_input()
             finally:
                 if old_clip is not None:
                     try:
@@ -336,6 +338,7 @@ def register(registry: Any, ctx: Any) -> None:
                 uia_acc += chunk
                 uia_vp.SetValue(uia_acc)
             else:
+                ctx.handoff.mark_ai_input()
                 if chunk == "\n":
                     if resolved_task == "chat":
                         pyautogui.hotkey("shift", "enter")
@@ -348,6 +351,7 @@ def register(registry: Any, ctx: Any) -> None:
                     time.sleep(0.018)
                     pyautogui.hotkey("ctrl", "v")
                     time.sleep(0.025)
+                ctx.handoff.mark_ai_input()
 
             for ch in chunk:
                 if ch == "\n":
@@ -504,7 +508,9 @@ def register(registry: Any, ctx: Any) -> None:
                     time.sleep(0.01)
                     win32gui.PostMessage(edit_hwnd, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
                 elif delivery_mode == "physical_ime":
+                    ctx.handoff.mark_ai_input()
                     pyautogui.press("enter")
+                    ctx.handoff.mark_ai_input()
 
         finally:
             if active_inline_py_len > 0:
@@ -604,6 +610,7 @@ def register(registry: Any, ctx: Any) -> None:
             ctx.overlay.write_state()
 
         try:
+            ctx.handoff.mark_ai_input()
             return pro_input.smooth_viewport_drag(
                 int(x1), int(y1), int(x2), int(y2),
                 button=button, modifiers=[],
@@ -612,6 +619,7 @@ def register(registry: Any, ctx: Any) -> None:
                 on_progress=_on_progress,
             )
         finally:
+            ctx.handoff.mark_ai_input()
             ctx.overlay.state["cursor_mode"] = "glide"
 
     def mouse_scroll(clicks: int, x: Optional[int] = None, y: Optional[int] = None) -> dict:
@@ -629,7 +637,9 @@ def register(registry: Any, ctx: Any) -> None:
             lp = win32api.MAKELONG(int(tx), int(ty))
             win32gui.PostMessage(hwnd, win32con.WM_MOUSEWHEEL, wp, lp)
             return {"ok": True, "mode": "background_wheel", "clicks": clicks, "real_mouse_untouched": True}
+        ctx.handoff.mark_ai_input()
         pyautogui.scroll(clicks)
+        ctx.handoff.mark_ai_input()
         return {"ok": True, "mode": "physical", "clicks": clicks}
 
     def bg_click(
@@ -697,7 +707,9 @@ def register(registry: Any, ctx: Any) -> None:
         if guard:
             return guard
         ctx.ensure_overlay(f"快捷键：{'+'.join(keys)}")
+        ctx.handoff.mark_ai_input()
         pyautogui.hotkey(*keys)
+        ctx.handoff.mark_ai_input()
         time.sleep(0.1)
         return {"ok": True, "keys": keys}
 
@@ -710,7 +722,9 @@ def register(registry: Any, ctx: Any) -> None:
         if guard:
             return guard
         ctx.ensure_overlay(f"按键：{key}")
+        ctx.handoff.mark_ai_input()
         pyautogui.press(key, presses=max(1, min(presses, 20)))
+        ctx.handoff.mark_ai_input()
         return {"ok": True, "key": key, "presses": presses}
 
     def wait_seconds(seconds: float = 1.0) -> dict:
@@ -1024,6 +1038,7 @@ def register(registry: Any, ctx: Any) -> None:
 
         copied_text = ""
         try:
+            ctx.handoff.mark_ai_input()
             pro_input.smooth_viewport_drag(
                 int(x1), int(y1), int(x2), int(y2),
                 button="left", modifiers=[],
@@ -1033,7 +1048,9 @@ def register(registry: Any, ctx: Any) -> None:
             )
             if copy:
                 time.sleep(0.06)
+                ctx.handoff.mark_ai_input()
                 pyautogui.hotkey("ctrl", "c")
+                ctx.handoff.mark_ai_input()
                 time.sleep(0.08)
                 try:
                     import win32clipboard
@@ -1052,6 +1069,7 @@ def register(registry: Any, ctx: Any) -> None:
                     win32api.SetCursorPos((int(orig_x), int(orig_y)))
                 except Exception:
                     pass
+            ctx.handoff.mark_ai_input()
 
         safe_txt, red_tags = privacy_guard.redact_text(copied_text[:4000])
         return {

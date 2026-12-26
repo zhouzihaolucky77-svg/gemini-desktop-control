@@ -78,7 +78,8 @@ def main() -> None:
         except Exception:
             parent_pid = 0
 
-    pid_file = os.path.join(os.path.dirname(os.path.abspath(state_file)), "overlay_daemon.pid")
+    # Derive per-instance PID file from state_file so concurrent overlay daemons never collide
+    pid_file = os.path.splitext(os.path.abspath(state_file))[0] + ".pid"
     try:
         with open(pid_file, "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))

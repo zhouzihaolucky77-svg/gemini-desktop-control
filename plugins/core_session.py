@@ -46,13 +46,18 @@ def register(registry: Any, ctx: Any) -> None:
         return {"ok": True, "overlay": "stopped"}
 
     def desktop_info() -> dict:
-        """Get v8.0 Glass-Box & Muscle Memory microkernel telemetry: screen, renderer, PiP, handoff, scratchpad, macros & synergy."""
+        """Get v8.5 Production microkernel telemetry: screen, renderer, PiP, handoff, scratchpad, macros, synergy & accel."""
         w, h = pyautogui.size()
         mx, my = pyautogui.position()
         sp = SCRATCHPAD.read()
+        try:
+            from kernel import native_accel
+            accel = native_accel.accel_status()
+        except Exception:
+            accel = {"rust_pyo3_loaded": False, "backend": "python"}
         return {
-            "version": "v8.0-glass-box-muscle-memory",
-            "architecture": "microkernel+13_plugins+standalone_140fps_pip+element_ir+capture_privacy+golden_channels+handoff+muscle_memory+synergy",
+            "version": "v8.5-production",
+            "architecture": "microkernel+13_plugins+standalone_140fps_pip+element_ir+capture_privacy+golden_channels+handoff+muscle_memory+synergy+streamable_http+tray",
             "screen_width": w,
             "screen_height": h,
             "user_mouse": [mx, my],
@@ -70,6 +75,7 @@ def register(registry: Any, ctx: Any) -> None:
             "scratchpad": sp["summary"],
             "saved_macros": len(SKILL_MACROS.list_macros()),
             "synergy": fast_verifier.SYNERGY_STATS.snapshot(),
+            "native_accel": accel,
             "registry": ctx.registry.stats() if ctx.registry else {},
             "privacy_guard": {
                 "active": True,

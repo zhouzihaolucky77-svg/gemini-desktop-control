@@ -57,8 +57,14 @@ def register_external_tokens(
     win_rect: Optional[list[int]] = None,
     state_hash: str = "",
     merge_into_hwnd: bool = False,
+    replace_prefix: str = "",
 ) -> None:
-    """Register CDP (`c*`) or Icon-Detector (`i*`) ElementIR tokens so core `act_element(ref=...)` works seamlessly!"""
+    """Register CDP (`c*`) or Icon-Detector (`i*`) ElementIR tokens so core `act_element(ref=...)` works seamlessly!
+
+    When `merge_into_hwnd=True`, stale tokens sharing `replace_prefix` (or auto-inferred letter prefixes of
+    incoming `entries`, e.g. `i` for `i1..iK`) are purged BEFORE inserting fresh entries so rescans with fewer
+    or zero matches never leave ghost tokens behind.
+    """
     global _LAST_HWND, _LAST_EXT_KEY
     if merge_into_hwnd and isinstance(source_key, int) and source_key > 0:
         snap = _SNAPSHOTS.get(source_key)
@@ -74,6 +80,34 @@ def register_external_tokens(
                 "status_texts": [],
             }
             _SNAPSHOTS[source_key] = snap
+
+        # Determine which token ref prefixes to purge before merging fresh tokens
+        purge_prefixes: set[str] = set()
+        if replace_prefix:
+            purge_prefixes.add(str(replace_prefix).strip())
+        for e in entries:
+            ref = str(e.get("ref") or "")
+            pfx = ""
+            for ch in ref:
+                if ch.isalpha():
+                    pfx += ch
+                else:
+                    break
+            if pfx and ref[len(pfx):].isdigit():
+                purge_prefixes.add(pfx)
+
+        if purge_prefixes:
+            stale_refs = [
+                k for k in list(snap["tokens"].keys())
+                if any(k.startswith(p) and k[len(p):].isdigit() for p in purge_prefixes)
+            ]
+            for k in stale_refs:
+                old_e = snap["tokens"].pop(k, None)
+                if old_e is not None:
+                    sid = old_e.get("stable_id")
+                    if sid and snap["by_stable"].get(sid) is old_e:
+                        snap["by_stable"].pop(sid, None)
+
         for e in entries:
             snap["tokens"][e["ref"]] = e
             snap["by_stable"][e["stable_id"]] = e

@@ -212,7 +212,7 @@ def _save_user_policy(cfg: dict[str, Any]) -> None:
     global _POLICY_CACHE_SIG, _POLICY_CACHE_DATA
     try:
         os.makedirs(os.path.dirname(POLICY_FILE), exist_ok=True)
-        tmp = POLICY_FILE + ".tmp"
+        tmp = f"{POLICY_FILE}.{os.getpid()}.{id(cfg) & 0xFFFF:04x}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
         os.replace(tmp, POLICY_FILE)

@@ -30,6 +30,10 @@ from kernel import element_ir, privacy_guard
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OCR_PS1 = os.path.join(BASE_DIR, "_winrt_ocr.ps1")
+if not os.path.exists(OCR_PS1):
+    _pkg_ocr = os.path.join(BASE_DIR, "gemini_desktop_control", "_winrt_ocr.ps1")
+    if os.path.exists(_pkg_ocr):
+        OCR_PS1 = _pkg_ocr
 
 PW_RENDERFULLCONTENT = 0x00000002
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
@@ -452,7 +456,6 @@ def get_som_mark(mark_id: int) -> Optional[dict[str, Any]]:
 
 
 def image_diff_score(img_a: Image.Image, img_b: Image.Image) -> float:
-    """Fast mean absolute pixel diff (0..255) on downsampled thumbnails."""
-    a = np.asarray(img_a.resize((320, 180), Image.BILINEAR), dtype=np.int16)
-    b = np.asarray(img_b.resize((320, 180), Image.BILINEAR), dtype=np.int16)
-    return float(np.mean(np.abs(a - b)))
+    """Sub-millisecond mean absolute pixel diff (0..255) via native_accel (Rust PyO3 or C-NEAREST fast path)."""
+    from kernel import native_accel
+    return native_accel.fast_image_diff_score(img_a, img_b)

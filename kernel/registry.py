@@ -43,7 +43,7 @@ class GroupMeta:
 
 GROUP_DEFINITIONS: dict[str, tuple[str, str]] = {
     "core": ("核心常驻工具", "会话生命周期、窗口绑定、ElementIR 三模态感知、统一元素操控、通用虚拟输入法与认知自纠 HITL"),
-    "meta": ("微内核路由与隐私控制", "工具组发现、动态挂载/卸载、全量 53 工具统一元路由与采集层隐私黑名单管理"),
+    "meta": ("微内核路由与隐私控制", "工具组发现、动态挂载/卸载、全量 75 工具统一元路由与采集层隐私黑名单管理"),
     "vision": ("视觉定位、SoM、WinRT OCR 与调色探针", "Set-of-Mark 标注点击、离线 WinRT OCR、后台穿透截图、局部精微放大、色彩直方图与视觉等待"),
     "input": ("底层键鼠、后台投递、UIA 读文与剪贴板", "零光标后台点击/触控拖拽/滚轮、坐标键鼠、UIA 遍历与触发、多屏读文划选及隐私脱敏剪贴板"),
     "window": ("多屏与窗口编排雷达", "多显示器枚举、无打扰贴边分屏/缩放与进程模态弹窗雷达"),
@@ -274,7 +274,7 @@ class MicrokernelRegistry:
         return {"ok": True, "stats": self.stats(), "groups": summary}
 
     def invoke(self, tool_name: str, args: Optional[dict[str, Any]] = None) -> Any:
-        """Unified Meta-Router: invoke ANY registered tool across all 6 plugin groups without schema bloat."""
+        """Unified Meta-Router: invoke ANY registered tool across all 13 plugin groups without schema bloat."""
         key = (tool_name or "").strip()
         entry = self.tools.get(key)
         if entry is None:

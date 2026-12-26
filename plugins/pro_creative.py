@@ -20,7 +20,11 @@ def register(registry: Any, ctx: Any) -> None:
             return {"ok": False, "error": "keys list is empty"}
         dur = max(0.03, min(float(duration), 12.0))
         ctx.ensure_overlay(f"硬件长按：{'+'.join(keys)}（{dur:.2f}s）")
-        return pro_input.hold_keys_scancode(keys, dur, ctx.overlay.is_aborted)
+        ctx.handoff.mark_ai_input()
+        try:
+            return pro_input.hold_keys_scancode(keys, dur, ctx.overlay.is_aborted)
+        finally:
+            ctx.handoff.mark_ai_input()
 
     def mouse_move_relative(
         dx: int,
@@ -42,12 +46,16 @@ def register(registry: Any, ctx: Any) -> None:
         if hold_button:
             tag += f"{hold_button}键+"
         ctx.ensure_overlay(f"3D 相对视角：{tag}({int(dx):+d}, {int(dy):+d})")
-        return pro_input.mouse_move_relative_smooth(
-            int(dx), int(dy),
-            duration=duration, steps=steps,
-            is_aborted_fn=ctx.overlay.is_aborted,
-            hold_button=hold_button, modifiers=modifiers,
-        )
+        ctx.handoff.mark_ai_input()
+        try:
+            return pro_input.mouse_move_relative_smooth(
+                int(dx), int(dy),
+                duration=duration, steps=steps,
+                is_aborted_fn=ctx.overlay.is_aborted,
+                hold_button=hold_button, modifiers=modifiers,
+            )
+        finally:
+            ctx.handoff.mark_ai_input()
 
     def viewport_drag(
         x1: int,
@@ -79,6 +87,7 @@ def register(registry: Any, ctx: Any) -> None:
             ctx.overlay.write_state()
 
         try:
+            ctx.handoff.mark_ai_input()
             return pro_input.smooth_viewport_drag(
                 int(x1), int(y1), int(x2), int(y2),
                 button=button, modifiers=mods, duration=duration,
@@ -86,6 +95,7 @@ def register(registry: Any, ctx: Any) -> None:
                 on_progress=_on_progress,
             )
         finally:
+            ctx.handoff.mark_ai_input()
             ctx.overlay.state["cursor_mode"] = "glide"
 
     def action_sequence(steps: list[dict], force: bool = False) -> dict:
@@ -115,9 +125,16 @@ def register(registry: Any, ctx: Any) -> None:
                 if ab:
                     return {"ok": False, "aborted": True, "completed": idx, "results": results, "reason": ab.get("reason")}
                 if idx > 0:
-                    did_yield, last_mouse = ctx.check_human_yield(last_mouse)
-                    if did_yield:
-                        yielded_count += 1
+                    if ctx.handoff.enabled and ctx.bound_hwnd:
+                        ho = ctx.check_copilot_handoff(bound_hwnd=ctx.bound_hwnd)
+                        if ho.get("aborted"):
+                            return {"ok": False, "aborted": True, "completed": idx, "results": results, "reason": ho.get("reason")}
+                        if ho.get("yielded"):
+                            yielded_count += 1
+                    else:
+                        did_yield, last_mouse = ctx.check_human_yield(last_mouse)
+                        if did_yield:
+                            yielded_count += 1
                 ctx.overlay.set_progress(round((idx + 1) / float(len(capped)), 3))
                 act = str((step or {}).get("action", "")).strip().lower()
                 res: dict

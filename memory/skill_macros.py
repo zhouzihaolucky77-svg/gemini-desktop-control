@@ -281,7 +281,7 @@ class SkillMacroStore:
         }
         with self._lock:
             os.makedirs(self.macros_dir, exist_ok=True)
-            tmp = path + ".tmp"
+            tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(doc, f, ensure_ascii=False, indent=2)
             os.replace(tmp, path)
@@ -503,7 +503,7 @@ class SkillMacroStore:
             st_obj["last_run_at"] = round(time.time(), 2)
             path = self._macro_path(doc["name"])
             with self._lock:
-                tmp = path + ".tmp"
+                tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(doc, f, ensure_ascii=False, indent=2)
                 os.replace(tmp, path)

@@ -115,7 +115,7 @@ def _load_lexicon() -> dict[str, list[str]]:
                 if len(lst) < 6 and c not in lst:
                     lst.append(c)
             os.makedirs(os.path.dirname(_CACHE_FILE), exist_ok=True)
-            tmp = _CACHE_FILE + ".tmp"
+            tmp = f"{_CACHE_FILE}.{os.getpid()}.{id(py_map) & 0xFFFF:04x}.tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(py_map, f, ensure_ascii=False)
             os.replace(tmp, _CACHE_FILE)

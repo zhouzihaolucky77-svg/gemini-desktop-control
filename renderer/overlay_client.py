@@ -35,10 +35,13 @@ class OverlayClient:
         if not os.path.exists(self.daemon_script):
             self.daemon_script = os.path.join(base_dir, "overlay.py")
 
-        self.state_file = os.path.join(shot_dir, "overlay_state.json")
+        # Per-PID & per-instance IPC files prevent collisions when stdio & --http instances run concurrently;
+        # `overlay_abort.json` remains intentionally global so ESC or Tray Emergency Stop aborts ANY instance!
+        inst_tag = f"{os.getpid()}_{id(self) & 0xFFFF:04x}"
+        self.state_file = os.path.join(shot_dir, f"overlay_state_{inst_tag}.json")
         self.port_file = self.state_file + ".port"
         self.abort_file = os.path.join(shot_dir, "overlay_abort.json")
-        self.err_log_path = os.path.join(shot_dir, "overlay_err.log")
+        self.err_log_path = os.path.join(shot_dir, f"overlay_err_{inst_tag}.log")
 
         self._proc: Optional[subprocess.Popen] = None
         self._udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -84,6 +87,8 @@ class OverlayClient:
             "pid": self.pid,
             "udp_port": self._port,
             "uptime_sec": uptime,
+            "state_file": os.path.basename(self.state_file),
+            "err_log_path": os.path.basename(self.err_log_path),
         }
 
     def clear_abort_flag(self) -> None:
@@ -233,6 +238,7 @@ class OverlayClient:
                 self.write_state()
 
     def stop(self) -> None:
+        was_running = self.is_alive() or self._port > 0 or os.path.exists(self.state_file)
         self.state["active"] = False
         self.state["ime"] = None
         self.state["lock_rect"] = None
@@ -245,19 +251,33 @@ class OverlayClient:
         if isinstance(self.state.get("pip"), dict):
             self.state["pip"]["enabled"] = False
         self.state["quit"] = True
-        self.write_state(force_file=True)
+        if was_running:
+            self.write_state(force_file=True)
         if self.is_alive() and self._proc is not None:
             try:
                 self._proc.wait(timeout=0.9)
             except Exception:
                 try:
                     self._proc.terminate()
+                    self._proc.wait(timeout=0.4)
                 except Exception:
                     pass
         self._proc = None
         self._port = 0
         self.session_started_ts = 0.0
         self._last_heartbeat_ts = 0.0
+        # Clean up our per-instance IPC files (preserve non-empty stderr logs for diagnostics)
+        for fp in (self.state_file, self.port_file, self.state_file + ".tmp"):
+            try:
+                if os.path.exists(fp):
+                    os.remove(fp)
+            except Exception:
+                pass
+        try:
+            if os.path.exists(self.err_log_path) and os.path.getsize(self.err_log_path) == 0:
+                os.remove(self.err_log_path)
+        except Exception:
+            pass
         try:
             reliability.LOOP_TRACKER.reset()
         except Exception:
