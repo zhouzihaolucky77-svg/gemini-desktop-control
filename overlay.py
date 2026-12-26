@@ -639,7 +639,23 @@ def build_ime_sprite(
     c_accent = (34, 184, 148) if committed else lerp_rgb(phase + 0.25)
     tmp_d = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
 
-    if mode == "zh":
+    if mode == "zh_inline":
+        # Compact single-row candidate-only Liquid-Glass bar glued right under the real inline pinyin in the textbox!
+        cand_items = []
+        cand_total_w = pad_x + 18
+        if not candidates:
+            candidates = ["…"]
+        for idx, cand in enumerate(candidates):
+            label = f"{idx + 1} {cand}"
+            cb = tmp_d.textbbox((0, 0), label, font=font_main)
+            cw = cb[2] - cb[0]
+            item_w = cw + (14 if idx == selected else 8)
+            cand_items.append((idx, cand, cw, item_w))
+            cand_total_w += item_w + 5
+        cand_total_w += pad_x - 5
+        card_w = int(max(168, min(sw - 40, cand_total_w)))
+        card_h = 36
+    elif mode == "zh":
         top_py = pinyin[-26:] if len(pinyin) > 26 else pinyin
         py_bbox = tmp_d.textbbox((0, 0), (top_py or " ") + "|", font=py_font)
         py_w = py_bbox[2] - py_bbox[0]
@@ -714,7 +730,24 @@ def build_ime_sprite(
 
     d.rounded_rectangle([x1, y1, x2, y2], radius=10, fill=card_bg, outline=card_edge, width=1)
 
-    if mode == "zh":
+    if mode == "zh_inline":
+        draw_sparkle(d, x1 + pad_x + 4, y1 + card_h / 2, 5.0, c_accent + (235,))
+        cx_cur = x1 + pad_x + 16
+        cy_top = y1 + 5
+        for idx, cand, cw, item_w in cand_items:
+            if cx_cur + item_w > x2 - pad_x + 4:
+                break
+            if idx == selected:
+                d.rounded_rectangle([cx_cur, cy_top, cx_cur + item_w, cy_top + 26], radius=6, fill=sel_bg, outline=sel_edge, width=1)
+                d.text((cx_cur + 6, cy_top + 4), f"{idx + 1}", font=font_small, fill=sel_num)
+                nb = d.textbbox((0, 0), f"{idx + 1} ", font=font_small)
+                d.text((cx_cur + 6 + (nb[2] - nb[0]), cy_top + 2), cand, font=font_main, fill=sel_txt)
+            else:
+                d.text((cx_cur + 3, cy_top + 4), f"{idx + 1}", font=font_small, fill=num_col)
+                nb = d.textbbox((0, 0), f"{idx + 1} ", font=font_small)
+                d.text((cx_cur + 3 + (nb[2] - nb[0]), cy_top + 2), cand, font=font_main, fill=txt_col)
+            cx_cur += item_w + 5
+    elif mode == "zh":
         draw_sparkle(d, x1 + pad_x + 5, y1 + 16, 5.2, c_accent + (235,))
         py_x, py_y = x1 + pad_x + 17, y1 + 7
         d.text((py_x, py_y), top_py, font=py_font, fill=py_col)
@@ -1259,10 +1292,10 @@ def run_overlay(state_file: str, abort_file: str):
                     last_ime_key = ime_key
                 ime_arr, card_w, card_h, halo_pad = ime_cache
                 ax, ay = int(round(ime_x)), int(round(ime_y))
-                x1 = max(14, min(sw - card_w - 14, ax - 8))
-                y1 = ay + 8
+                x1 = max(14, min(sw - card_w - 14, ax - 10))
+                y1 = ay + 4
                 if y1 + card_h > sh - 18:
-                    y1 = max(62, ay - card_h - 24)
+                    y1 = max(56, ay - card_h - 32)
                 y1 = max(44, min(sh - card_h - 14, y1))
                 last_ime_draw_pos = (x1 - halo_pad, y1 - halo_pad)
                 blit_over(surface.arr, ime_arr, last_ime_draw_pos[0], last_ime_draw_pos[1], opacity=ime_alpha, dirty_list=curr_dirty)
